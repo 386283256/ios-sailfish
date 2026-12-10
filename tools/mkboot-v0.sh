@@ -9,7 +9,7 @@ set -euo pipefail
 stock=$1 image=$2 out=$3
 tmp=$(mktemp -d)
 gzip -9 -n -c "$image" > "$tmp/Image.gz"
-python3 -I - "$stock" "$tmp/Image.gz" "$out" <<'EOF'
+${PYTHON:-python3} -I - "$stock" "$tmp/Image.gz" "$out" <<'EOF'
 import hashlib, struct, sys
 stock, gz, out = sys.argv[1:]
 b = open(stock, 'rb').read()

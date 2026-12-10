@@ -42,26 +42,44 @@ static void delay_ms(unsigned ms)
  * the DTB at 0x82600000 is ~37 MB. (The ramdisk slot is no good: LK forces it
  * to 0x82800000, refused a 24 MiB one, and it runs into ramoops at 13 MiB.)
  */
-#define TAGS_ADDR	0x82600000UL	/* where LK puts the DTB */
+#ifdef ONEPLUS3T
+#define SHIM_NAME	"oneplus3t loader"
+#else
+#define SHIM_NAME	"pixel1 (sailfish) loader"
+#endif
+#define TAGS_ADDR	0x82600000UL	/* Pixel 1: where LK puts the DTB (fallback) */
 
 extern char _end[];
 
 void shim_main(uint64_t dtb)
 {
+#ifdef DISP_PROBE
+	/* Screen-only test: paint white and keep kicking for ~40 s. The APSS
+	 * watchdog from the bootloader is left running: if nothing is visible,
+	 * the bite still brings Android back. */
+	con_clear(0xffffff);
+	con_str("DISP", "probe: this text means the ABL splash path works");
+	con_skip();
+	for (int i = 0; i < 40; i++) {
+		con_flush();
+		delay_ms(1000);
+	}
+	return;
+#endif
 	/* The bootloader leaves the APSS watchdog running (bite 30 s after entry). */
 	uint32_t wdt_en = rd32(APSS_WDT + WDT_EN), wdt_bite = rd32(APSS_WDT + WDT_BITE);
 	wr32(APSS_WDT + WDT_EN, 0);
 	__asm__ volatile("dsb sy" ::: "memory");
 
 	plog_init();
-	plog_str("PIXEL1 SHIM: loader\n");
+	plog_str("SHIM: " SHIM_NAME "\n");
 	plog_hex("WDT_EN was", wdt_en);
 	plog_hex("WDT_BITE", wdt_bite);
 	plog_hex("DTB", dtb);
 	plog_hex("PAYLOAD", (uintptr_t)_end);
 
 	con_clear(0);
-	con_str("SHIM", "pixel1 (sailfish) loader");
+	con_str("SHIM", SHIM_NAME);
 	con_skip();
 	/*
 	 * Re-arm the watchdog for the kernel (bite WDT_SECS after this): a hang
@@ -76,7 +94,10 @@ void shim_main(uint64_t dtb)
 	wr32(APSS_WDT + WDT_RST, 1);
 	wr32(APSS_WDT + WDT_EN, 1);
 #endif
-	const char *why = loader_boot_rd((uintptr_t)_end, TAGS_ADDR);
+	/* The payload runs from _end up to the DT the ABL passed in x0; only
+	 * fall back to the Pixel 1 address when x0 is not above us. */
+	uintptr_t rd_end = dtb > (uintptr_t)_end ? dtb : TAGS_ADDR;
+	const char *why = loader_boot_rd((uintptr_t)_end, rd_end);
 	plog_str("LOADER: ");
 	plog_str(why);
 	plog_str("\n");

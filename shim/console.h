@@ -6,6 +6,13 @@
 #define FB_W		1080
 #define FB_H		1920
 #define FB_BPP		3		/* RGB888, YSTRIDE 0xca8 */
+#elif defined(ONEPLUS3T)
+/* OnePlus 3T cont_splash_mem@83401000 (0x23ff000), same 1080x1920 RGB888
+ * layout the ABL programmed for its command-mode S6E3FA3 panel. */
+#define FB_BASE		0x83401000UL
+#define FB_W		1080
+#define FB_H		1920
+#define FB_BPP		3		/* RGB888, YSTRIDE 0xca8 */
 #else
 #define FB_BASE		0x9c000000UL	/* reserved-memory cont_splash_region */
 #define FB_W		1080
