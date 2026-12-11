@@ -1,0 +1,12 @@
+diff --git a/pexpert/arm/pe_init.c b/pexpert/arm/pe_init.c
+--- a/pexpert/arm/pe_init.c
++++ b/pexpert/arm/pe_init.c
+@@ -396,7 +396,8 @@
+ 	unsigned int    size;
+ 	void * const    *prop;
+ 	boot_args      *boot_args_ptr = (boot_args *) args;
+ 
++	__asm__ volatile("mov x0, #0x0009\n\tmovk x0, #0x8400, lsl #16\n\tsmc #0");  /* K2 */
+ 	if (PE_state.initialized == FALSE) {
+ 		PE_state.initialized = TRUE;
+ 		PE_state.bootArgs = boot_args_ptr;
