@@ -1,0 +1,16 @@
+diff --git a/osfmk/arm64/start.s b/osfmk/arm64/start.s
+--- a/osfmk/arm64/start.s
++++ b/osfmk/arm64/start.s
+@@ -631,9 +631,12 @@
+  *	SP_EL1 - KVA of CPU's exception stack
+  *	TPIDRRO_EL0 - CPU number
+  */
+ common_start:
++	mov	x0, #0x0009			/* K1: PSCI SYSTEM_RESET probe */
++	movk	x0, #0x8400, lsl #16
++	smc	#0
+ 
+ #if HAS_NEX_PG
+ 	mov x19, lr
+ 	bl		EXT(set_nex_pg)
+ 	mov lr, x19
