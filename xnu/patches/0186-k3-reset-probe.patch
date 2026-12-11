@@ -1,0 +1,10 @@
+diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -1826,5 +1826,6 @@
+ 	vm_map_address_t dynamic_memory_begin;
+ 
++	__asm__ volatile("mov x0, #0x0009\n\tmovk x0, #0x8400, lsl #16\n\tsmc #0");  /* K3 */
+ 	/*
+ 	 * Get the virtual and physical kernel-managed memory base from boot_args.
+ 	 */
