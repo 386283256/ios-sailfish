@@ -39,7 +39,7 @@ jobs:
     # is the closest Apple Silicon image left. It carries Xcode 16.x/26.x only,
     # so the iig IORPC ABI difference (kernelContent, see the build.sh comment)
     # has to be dealt with if this build fails in the IOKit RPC headers.
-    runs-on: macos-13
+    runs-on: macos-15-intel
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
