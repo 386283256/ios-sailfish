@@ -32,4 +32,4 @@ pad = lambda d: d + b'\0' * (up(len(d)) - len(d))
 open(out, 'wb').write(bytes(h) + pad(kernel) + pad(ramdisk) + pad(second))
 print(f'{out}: kernel {len(kernel)} bytes ({len(dtbs)} of stock DTBs)')
 EOF
-rm -rf "$tmp"
+rm -rf "$tmp" || true

@@ -7,6 +7,7 @@
  * boot_args behind the kernel, and jump to the entry point with the MMU
  * and caches off, x0 = boot_args (physical).
  */
+#include "ufs.h"
 #include <stdint.h>
 #include "console.h"
 #include "fdt.h"
@@ -76,6 +77,26 @@ static int magic_ok(const char *m)
 
 typedef void (*xnu_entry_t)(uint64_t boot_args_pa);
 
+/* Progress markers that survive the reset: the ramoops region is 2 MiB at
+ * 0xac000000, its 512 KiB pstore-pmsg zone at +0x80000. We append plain text
+ * at +0x84000, so recovery can read it back with
+ *   dd if=/sys/fs/pstore/pmsg-ramoops-0 bs=1 skip=$((0x4000)) count=512
+ * without touching the zone header. */
+/* The ramoops sizes are not in the DT, so mirror every marker into each
+ * 256 KiB slot of the 2 MiB region (+0x4000 into it). Whichever slot is the
+ * pstore-pmsg zone keeps the text; the slot that is the console zone gets
+ * overwritten by the next kernel's log. */
+static void pm_mark(const char *s)
+{
+	for (int slot = 1; slot < 8; slot++) {
+		char *p = (char *)0xac000000UL + slot * 0x40000UL + 0x4000UL;
+		const char *q = s;
+		while (*q)
+			*p++ = *q++;
+		*p = '\n';
+	}
+}
+
 const char *loader_boot(uintptr_t dtb)
 {
 	uint64_t rd_start, rd_end;
@@ -88,9 +109,18 @@ const char *loader_boot(uintptr_t dtb)
 
 const char *loader_boot_rd(uint64_t rd_start, uint64_t rd_end)
 {
+	static int ufs_ready;
+	if (!ufs_ready) {
+		test_ufs();
+		ufs_ready = 1;
+	}
 	con_hex2("INITRD", "lo=", rd_start, "hi=", rd_end);
+	pm_mark("MKR initrd");
+	ufs_mark("initrd");
 
 	const struct payload *p = (const struct payload *)rd_start;
+	pm_mark("MKR payload? ");
+	pm_mark(magic_ok(p->magic) ? "ok" : "bad magic");
 	if (!magic_ok(p->magic))
 		return "no SWEETXNU payload";
 	if (p->version != 1 || (p->adt_off & 7) || (rd_start & 7))
@@ -142,12 +172,15 @@ const char *loader_boot_rd(uint64_t rd_start, uint64_t rd_end)
 	con_hex2("BOOTARG", "pa=", ba_pa, "top=", top);
 
 	uintptr_t entry_pa = p->entry_va + pa_of_va_base;
+	pm_mark("MKR jump");
+	ufs_mark("jump");
 	con_hex("JUMP", entry_pa);
 	con_str("XNU", "jumping (fbcon clears screen)");
 	con_flush();
 
 	/* Everything was written with the MMU and caches off; drop any stale I-cache lines too. */
 	__asm__ volatile("dsb sy; ic iallu; dsb sy; isb" ::: "memory");
+	psci_reset();	/* ROUND 4: about to jump into XNU */
 	((xnu_entry_t)entry_pa)(ba_pa);
 	return "xnu returned";
 }

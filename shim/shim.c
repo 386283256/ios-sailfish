@@ -372,6 +372,9 @@ static uint32_t to_us(uint64_t ticks)
 
 void shim_main(uint64_t dtb)
 {
+	psci_reset();	/* ROUND 2: did we reach shim_main? */
+	ufs_mark_dir(0, "main", 8218);
+	ufs_mark_dir(2, "main", 8220);
 	struct mmu_info mi;
 
 	/* An xnu payload in the ramdisk means: boot it (MMU stays off). */
@@ -379,6 +382,7 @@ void shim_main(uint64_t dtb)
 	con_clear(RED);
 	con_str("SHIM", "sweet milestone 4: xnu loader");
 	con_skip();
+	psci_reset();	/* ROUND 3: display+console init done, before loader */
 	const char *why = loader_boot(dtb);
 	con_str("LOADER", why);
 	con_skip();

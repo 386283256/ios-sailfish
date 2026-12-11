@@ -19,11 +19,16 @@ _head:
 	.text
 	.globl _start
 _start:
+	mov	x0, #0x0009
+	movk	x0, #0x8400, lsl #16
+	smc	#0
+	hvc	#0
 	msr	daifset, #0xf
 	mov	x19, x0			/* DTB pointer from ABL */
 	msr	spsel, #1
 	adr	x1, _stack_top
 	mov	sp, x1
+	bl	mark_from_asm
 	adr	x1, vectors
 	msr	vbar_el1, x1
 	isb
