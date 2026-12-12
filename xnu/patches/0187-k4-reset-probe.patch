@@ -1,0 +1,12 @@
+diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -2369,7 +2369,8 @@
+ 	pmap_static_allocations_done();
+ #endif
+ 	first_avail = avail_start;
+ 	patch_low_glo_static_region(args->topOfKernelData, avail_start - args->topOfKernelData);
++	__asm__ volatile("mov x0, #0x0009\n\tmovk x0, #0x8400, lsl #16\n\tsmc #0");  /* K4 */
+ 	enable_preemption();
+ }
+ 
