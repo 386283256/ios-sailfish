@@ -53,9 +53,9 @@ PIXEL1 = dict(
 # The bootloader leaves a command-mode Samsung S6E3FA3 panel scanning from the
 # continuous splash buffer, so the Pixel 1 display path applies unchanged.
 ONEPLUS3T = dict(
-    phys_base=0x100000000, mem_size=0xb9000000,  # high DDR bank minus margin
+    phys_base=0x100000000, mem_size=0x80000000,  # high DDR bank: 0x1_0000_0000..0x1_8000_0000 (6 GiB device)
     gicd=0x9bc0000, gicr=0x9c00000, gicr_stride=0x40000,  # same as sailfish
-    vtimer=27,  # arch_timer is PPI 27 here too
+    vtimer=27,  # /proc/interrupts confirms GICv3 27 arch_timer (PPI 11 = INTID 27)
     fb=0x83401000, fb_size=0x23ff000, fb_w=1080, fb_h=1920, fb_bpp=24,  # cont_splash_mem
     fb_kickoff=0x90201c,  # MDP CTL0 START, same block as the Pixel 1
     ufs=0x624000, ufs_size=0x2500,
