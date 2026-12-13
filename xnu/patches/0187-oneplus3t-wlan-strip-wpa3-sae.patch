@@ -1,10 +1,27 @@
---- a/bsd/dev/sailfish_wlan.c	2026-12-14 00:35:58.667067600 +0800
-+++ b/bsd/dev/sailfish_wlan.c	2026-12-14 00:35:58.682717000 +0800
-@@ -2005,6 +2005,59 @@
+--- a/bsd/dev/sailfish_wlan.c	2026-12-14 01:10:40.586704400 +0800
++++ b/bsd/dev/sailfish_wlan.c	2026-12-14 01:12:00.037922800 +0800
+@@ -1974,9 +1974,9 @@
+ #define WL_NETS 32u
+ static struct wl_net {
+ 	uint8_t bssid[6], ssid_len, ssid[32];
+-	uint16_t cap, bint, ie_len;
++	uint16_t cap, bint, ie_len, rsn_len;
+ 	uint32_t ch, snr;
+-	uint8_t ie[1024];
++	uint8_t ie[1024], rsn[64];
+ } wl_nets[WL_NETS];
+ static uint32_t wl_nnets, wl_scan_next;         /* entries; next one SCAN_RESULT returns */
+ static volatile bool wl_scan_req;               /* wifid asked for a scan (SCAN_REQ): wl_run does it */
+@@ -2005,6 +2005,68 @@
  	return fo + *flen <= wl_msg_len ? &wl_msg[fo] : NULL;
  }
  
-+/* Strip WPA3/SAE AKMs (and MFPR/MFPC) from mixed-mode RSN IEs when WPA2-PSK is present. */
++/*
++ * Sanitize beacon/probe-resp IEs for iOS wifid:
++ * - Drop WPA1 vendor IE (00:50:f2:01) so WPA/WPA2-mixed APs look like pure WPA2.
++ * - Rewrite RSN IEs that support CCMP + WPA2-PSK (including TKIP group or WPA3/SAE)
++ *   into a clean 22-byte WPA2-PSK/CCMP RSN IE so wifid initiates A80211_ASSOCIATE.
++ */
 +static uint16_t
 +wl_sanitize_ies(uint8_t *dst, uint16_t max_len, const uint8_t *src, uint32_t src_len)
 +{
@@ -12,37 +29,41 @@
 +	for (uint32_t o = 0; o + 2 <= src_len && o + 2u + src[o + 1] <= src_len; o += 2u + src[o + 1]) {
 +		const uint8_t *ie = src + o;
 +		uint32_t ilen = 2u + ie[1];
++		if (ie[0] == 0xdd && ie[1] >= 4 && ie[2] == 0x00 && ie[3] == 0x50 && ie[4] == 0xf2 && ie[5] == 0x01) {
++			continue;
++		}
 +		if (ie[0] == 0x30 && ie[1] >= 10 && ie[2] == 1 && ie[3] == 0) {
++			bool grp_ok = (ie[4] == 0x00 && ie[5] == 0x0f && ie[6] == 0xac && (ie[7] == 4 || ie[7] == 2));
 +			uint16_t pc = (uint16_t)(ie[8] | (ie[9] << 8));
 +			uint32_t akm_off = 10u + 4u * pc;
-+			if (akm_off + 2u <= ilen) {
++			if (grp_ok && akm_off + 2u <= ilen) {
++				bool has_ccmp = false, has_psk = false;
++				for (uint16_t i = 0; i < pc; i++) {
++					const uint8_t *pw = ie + 10u + 4u * i;
++					if (pw[0] == 0x00 && pw[1] == 0x0f && pw[2] == 0xac && pw[3] == 4) {
++						has_ccmp = true;
++					}
++				}
 +				uint16_t ac = (uint16_t)(ie[akm_off] | (ie[akm_off + 1] << 8));
 +				uint32_t cap_off = akm_off + 2u + 4u * ac;
 +				if (cap_off <= ilen) {
-+					bool has_psk = false, has_sae = false;
 +					for (uint16_t i = 0; i < ac; i++) {
 +						const uint8_t *akm = ie + akm_off + 2u + 4u * i;
-+						if (akm[0] == 0x00 && akm[1] == 0x0f && akm[2] == 0xac) {
-+							if (akm[3] == 0x02) has_psk = true;
-+							if (akm[3] == 0x08 || akm[3] == 0x09) has_sae = true;
++						if (akm[0] == 0x00 && akm[1] == 0x0f && akm[2] == 0xac && akm[3] == 2) {
++							has_psk = true;
 +						}
 +					}
-+					if (has_psk && has_sae) {
-+						uint32_t nlen = akm_off + 2u + 4u + 2u;
-+						if (nlen <= 257u && out + nlen <= max_len) {
-+							memcpy(dst + out, ie, akm_off);
-+							dst[out + 1] = (uint8_t)(nlen - 2u);
-+							dst[out + akm_off] = 1;
-+							dst[out + akm_off + 1] = 0;
-+							dst[out + akm_off + 2] = 0x00;
-+							dst[out + akm_off + 3] = 0x0f;
-+							dst[out + akm_off + 4] = 0xac;
-+							dst[out + akm_off + 5] = 0x02;
-+							uint16_t rcap = (cap_off + 2u <= ilen) ? (uint16_t)(ie[cap_off] | (ie[cap_off + 1] << 8)) : 0;
-+							rcap &= (uint16_t)~0x00c0u;
-+							dst[out + akm_off + 6] = (uint8_t)(rcap & 0xffu);
-+							dst[out + akm_off + 7] = (uint8_t)(rcap >> 8);
-+							out += nlen;
++					if (has_ccmp && has_psk) {
++						static const uint8_t clean_rsn[22] = {
++							0x30, 20, 1, 0,
++							0x00, 0x0f, 0xac, 0x04,
++							1, 0, 0x00, 0x0f, 0xac, 0x04,
++							1, 0, 0x00, 0x0f, 0xac, 0x02,
++							0, 0
++						};
++						if (out + sizeof(clean_rsn) <= max_len) {
++							memcpy(dst + out, clean_rsn, sizeof(clean_rsn));
++							out += sizeof(clean_rsn);
 +							continue;
 +						}
 +					}
@@ -60,13 +81,147 @@
  /* Scan all channels (the first time: channel list and vdev 0 too); wl_nets gets every BSS. */
  static bool
  wl_scan(void)
-@@ -2132,8 +2185,7 @@
+@@ -2132,8 +2194,8 @@
  			net->snr = snr;
  			net->bint = fr[32] | fr[33] << 8;
  			net->cap = fr[34] | fr[35] << 8;
 -			net->ie_len = (uint16_t)(flen - 36 < sizeof(net->ie) ? flen - 36 : sizeof(net->ie));
 -			memcpy(net->ie, fr + 36, net->ie_len);
 +			net->ie_len = wl_sanitize_ies(net->ie, sizeof(net->ie), fr + 36, flen - 36);
++			net->rsn_len = 0;
  			net->ssid_len = 0;
  			char ssid[33] = "";
  			const uint8_t *rsn = NULL;
+@@ -2147,6 +2209,8 @@
+ 					ssid[fr[o + 1]] = 0;
+ 				} else if (fr[o] == 0x30 && fr[o + 1] + 2u <= sizeof(wl_bss.rsn)) {
+ 					rsn = &fr[o];
++					net->rsn_len = fr[o + 1] + 2u;
++					memcpy(net->rsn, rsn, net->rsn_len);
+ 				}
+ 			}
+ 			/* Our network: prefer 2.4 GHz (no passive/DFS rules), then the stronger signal. */
+@@ -2507,19 +2571,25 @@
+ static bool
+ wl_install_key(uint32_t idx, uint32_t flags, const uint8_t *key, const uint8_t *rsc)
+ {
++	bool tkip = (flags == 1 && wl_rsn[7] == 2);
++	uint32_t kbytes = tkip ? 32u : 16u;
+ 	uint32_t *w = wl_wmi_begin(WMI_VDEV_INSTALL_KEY_CMDID, TAG_INSTALL_KEY, 92);
+ 	wl_put_mac(&w[1], wl_bss.bssid);
+ 	w[3] = idx;
+ 	w[4] = flags;                                   /* 0 pairwise, 1 group */
+-	w[5] = 4;                                       /* AES_CCM */
++	w[5] = tkip ? 2u : 4u;                          /* TKIP (2) or AES_CCM (4) */
+ 	if (rsc) {
+ 		w[6] = le32(rsc);
+ 		w[7] = rsc[4] | rsc[5] << 8;
+ 	}
+-	w[20] = 16;                                     /* key len, no MIC keys */
+-	w = wl_tlv(w + 23, TAG_ARRAY_BYTE, 16);
+-	memcpy(w, key, 16);
+-	if (!wl_wmi_send(w + 4)) {
++	w[20] = 16;                                     /* cipher key len */
++	if (tkip) {
++		w[21] = 8;                                  /* tx_mic_len */
++		w[22] = 8;                                  /* rx_mic_len */
++	}
++	w = wl_tlv(w + 23, TAG_ARRAY_BYTE, kbytes);
++	memcpy(w, key, kbytes);
++	if (!wl_wmi_send(w + (kbytes / 4u))) {
+ 		return false;
+ 	}
+ 	bool ok = wl_wmi_event(WMI_INSTALL_KEY_DONE_EVTID, 1000);
+@@ -2551,7 +2621,7 @@
+ 	uint32_t caps = o + 2 <= end ? (o[0] | o[1] << 8) : 0;
+ 	printf("SAILFISH WLAN: AP RSN: group cipher %u, pairwise CCMP %s, AKM PSK %s, caps %#x\n", r[7], ccmp ? "yes" : "NO",
+ 	    psk ? "yes" : "NO", caps);
+-	return ccmp && psk && r[7] == 4 && !(caps & 0x40);     /* CCMP group; no required MFP */
++	return ccmp && psk && (r[7] == 4 || r[7] == 2) && !(caps & 0x40);     /* CCMP or TKIP group; no required MFP */
+ }
+ 
+ /* The PTK (KCK, KEK, TK) and the AP's last replay counter, for group rekeys. */
+@@ -2559,12 +2629,13 @@
+ 
+ /* GTK KDE in unwrapped key data kd (len bytes): key and id; false if absent. */
+ static bool
+-wl_gtk(const uint8_t *kd, uint32_t len, uint8_t gtk[16], uint8_t *id)
++wl_gtk(const uint8_t *kd, uint32_t len, uint8_t gtk[32], uint8_t *id)
+ {
++	uint32_t want = (wl_rsn[7] == 2) ? 32u : 16u;
+ 	for (uint32_t o = 0; o + 2 <= len && o + 2 + kd[o + 1] <= len; o += 2u + kd[o + 1]) {
+-		if (kd[o] == 0xdd && kd[o + 1] == 6 + 16 && kd[o + 2] == 0 && kd[o + 3] == 0x0f && kd[o + 4] == 0xac && kd[o + 5] == 1) {
++		if (kd[o] == 0xdd && kd[o + 1] == 6u + want && kd[o + 2] == 0 && kd[o + 3] == 0x0f && kd[o + 4] == 0xac && kd[o + 5] == 1) {
+ 			*id = kd[o + 6] & 3;
+-			memcpy(gtk, kd + o + 8, 16);
++			memcpy(gtk, kd + o + 8, want);
+ 			return true;
+ 		}
+ 	}
+@@ -2576,7 +2647,7 @@
+ wl_4way(void)
+ {
+ 	static uint8_t e[512], r[EK_DATA + sizeof(wl_rsn)], kd[256];
+-	uint8_t pmk[32], *ptk = wl_ptk, snonce[32], anonce[32], gtk[16], gtk_id = 0, rsc[8];
++	uint8_t pmk[32], *ptk = wl_ptk, snonce[32], anonce[32], gtk[32], gtk_id = 0, rsc[8];
+ 	bool have_ptk = false, done = false;
+ 	if (wl_use_pmk) {
+ 		memcpy(pmk, wl_pmk_given, sizeof(pmk));
+@@ -2678,7 +2749,7 @@
+ wl_rekey(void)
+ {
+ 	static uint8_t e[512], r[EK_DATA], kd[256];
+-	uint8_t mic[20], got[16], gtk[16], gtk_id = 0;
++	uint8_t mic[20], got[16], gtk[32], gtk_id = 0;
+ 	uint32_t n = wl_eapol_len;
+ 	memcpy(e, wl_eapol, n);
+ 	wl_eapol_len = 0;
+@@ -3610,13 +3681,8 @@
+ 			wl_bss.ch = n->ch;
+ 			wl_bss.snr = n->snr;
+ 			wl_bss.cap = n->cap;
+-			wl_bss.rsn_len = 0;
+-			for (uint32_t o = 0; o + 2 <= n->ie_len && o + 2u + n->ie[o + 1] <= n->ie_len; o += 2u + n->ie[o + 1]) {
+-				if (n->ie[o] == 0x30 && n->ie[o + 1] + 2u <= sizeof(wl_bss.rsn)) {
+-					wl_bss.rsn_len = n->ie[o + 1] + 2u;
+-					memcpy(wl_bss.rsn, n->ie + o, wl_bss.rsn_len);
+-				}
+-			}
++			wl_bss.rsn_len = n->rsn_len;
++			memcpy(wl_bss.rsn, n->rsn, n->rsn_len);
+ 			wl_bss.found = true;
+ 			if (!wl_rsn_check()) {
+ 				printf("SAILFISH WLAN: join: unsupported security (need WPA2-PSK with CCMP)\n");
+--- a/bsd/dev/sweet_keys.c	2026-12-14 01:10:40.691753400 +0800
++++ b/bsd/dev/sweet_keys.c	2026-12-14 01:12:00.038919800 +0800
+@@ -215,6 +215,7 @@
+ {
+ 	static const int code[3] = {KEY_POWER, KEY_VOLUP, KEY_HOME};
+ 	int state[3] = {0, 0, 0};
++	uint8_t cnt[3] = {0, 0, 0};
+ 	unsigned errors = 0;
+ 	(void)arg;
+ 	(void)result;
+@@ -232,10 +233,18 @@
+ 			printf("SWEET KEYS: PON read error arb-status=%#x\n", keys_last_status);
+ 		}
+ 		for (int k = 0; k < 3; ++k) {
+-			if ((k != 0 || pok) && now[k] != state[k]) {
+-				state[k] = now[k];
+-				printf("SWEET KEYS: key=%d down=%d\n", code[k], state[k]);
+-				sweet_hid_key(code[k], state[k]);
++			if (k == 0 && !pok) {
++				continue;
++			}
++			if (now[k] != state[k]) {
++				if (++cnt[k] >= 3u) {
++					cnt[k] = 0;
++					state[k] = now[k];
++					printf("SWEET KEYS: key=%d down=%d\n", code[k], state[k]);
++					sweet_hid_key(code[k], state[k]);
++				}
++			} else {
++				cnt[k] = 0;
+ 			}
+ 		}
+ 		keys_wait();
