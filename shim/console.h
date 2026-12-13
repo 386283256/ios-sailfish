@@ -28,6 +28,7 @@
 #define GREEN	0xff00ff00U
 
 extern volatile uint32_t *con_fb;
+extern int con_disp_ready;
 
 void con_clear(uint32_t bg);
 void con_flush(void);	/* show what was drawn (command-mode panels) */

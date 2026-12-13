@@ -18,10 +18,12 @@ kern=$(ls "$kdir"/kernel.development.sweet* 2>/dev/null | grep -v dSYM | head -1
 [ -f "$fw/pm4.bin" ] || { echo "missing $fw/pm4.bin (strip the 4-byte header: tail -c +5 a530_pm4.fw)" >&2; exit 1; }
 
 mkdir -p "$repo/out"
-cmd=$(tr '\n' ' ' < "$repo/oneplus3t/bootargs.txt" | sed 's/  */ /g')
+cmd=$(tr '\n' ' ' < "${BOOTARGS_FILE:-$repo/oneplus3t/bootargs.txt}" | sed 's/  */ /g')
 $PY "$repo/tools/mkadt.py" "$repo/out/oneplus3t.adt" --oneplus3t
+ramdisk_args=()
+if [[ -n "${RAMDISK_FILE:-}" ]]; then ramdisk_args=(--ramdisk "$RAMDISK_FILE"); fi
 $PY "$repo/tools/mkpayload.py" "$kern" "$repo/out/oneplus3t.adt" "$repo/out/oneplus3t-payload.bin" \
-	--cmdline "$cmd" \
+	--cmdline "$cmd" "${ramdisk_args[@]}" \
 	--blob GPU-PM4="$fw/pm4.bin" \
 	--blob GPU-PFP="$fw/pfp.bin" \
 	--blob GPU-ZAP-MDT="$fw/a530_zap.mdt" \

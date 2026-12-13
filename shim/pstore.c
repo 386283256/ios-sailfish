@@ -8,15 +8,14 @@
 #include "pstore.h"
 
 #define PRZ_BASE	0x83540000UL
+#define PRZ_DATA_MAX	(0x80000UL - 12)
 #ifdef ONEPLUS3T
-/* OnePlus 3T: ramoops_region@ac000000, 2 MiB and no size properties in the
- * live DT; the console zone is taken 0x40000 into the region (same 8 x 32K
- * dump-record layout the msm ramoops driver uses). Unverified: the screen
- * console is the primary channel for the first boots. */
+/* OnePlus 3T: ramoops_region@ac000000, console_size 0x100000 @ 0xac080000. */
 #undef PRZ_BASE
 #define PRZ_BASE	0xac080000UL
-#endif
+#undef PRZ_DATA_MAX
 #define PRZ_DATA_MAX	(0x80000UL - 12)
+#endif
 #define PRZ_SIG		0x43474244U	/* "DBGC" */
 
 #define PRZ_W(off)	(*(volatile uint32_t *)(PRZ_BASE + (off)))

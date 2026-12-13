@@ -12,6 +12,7 @@
 #define LABEL_COLS	8
 
 volatile uint32_t *con_fb = (volatile uint32_t *)FB_BASE;
+int con_disp_ready;
 static uint32_t con_bg;
 static int row;
 
@@ -31,6 +32,10 @@ static void put_px(int x, int y, uint32_t c)
 void con_flush(void)
 {
 #if defined(PIXEL1) || defined(ONEPLUS3T)
+#ifdef ONEPLUS3T
+	if (!con_disp_ready)
+		return;
+#endif
 	/*
 	 * Command-mode panel, no autorefresh: MDP CTL0 START sends one frame
 	 * (TE wait + transfer, up to ~32 ms). Clear PING_PONG_0_DONE (MDP

@@ -57,7 +57,7 @@ ONEPLUS3T = dict(
     gicd=0x9bc0000, gicr=0x9c00000, gicr_stride=0x40000,  # same as sailfish
     vtimer=27,  # /proc/interrupts confirms GICv3 27 arch_timer (PPI 11 = INTID 27)
     fb=0x83401000, fb_size=0x23ff000, fb_w=1080, fb_h=1920, fb_bpp=24,  # cont_splash_mem
-    fb_kickoff=0x90201c,  # MDP CTL0 START, same block as the Pixel 1
+    fb_kickoff=0x90201c,  # shim brings up DSI0 + MDP5 VIG0->LM0->PP0->CTL0 before jumping to XNU
     ufs=0x624000, ufs_size=0x2500,
     # MPIDR, cluster, max clock: 2 x 2.19 GHz silver + 2 x 2.34 GHz gold Kryo
     cpus=[(0x0, 0, 2188800000), (0x1, 0, 2188800000),
@@ -270,9 +270,7 @@ def build(seed=None, qemu=False, highmem=False, pixel1=False, oneplus3t=False):
             ('height', u32(P['fb_h'])),
             ('stride', u32(P['fb_w'] * P['fb_bpp'] // 8)),
             ('bits-per-pixel', u32(P['fb_bpp'])),
-            # write 1 here after drawing: the panel only refreshes on request
-            ('kickoff-reg', u64(P['fb_kickoff'])),
-        ])
+        ] + ([('kickoff-reg', u64(P['fb_kickoff']))] if P['fb_kickoff'] else []))
 
     # bsd/dev/sweet_ufs.c: the UFS host ABL leaves running (absolute physical reg).
     ufs = node('sweet-ufs', [
