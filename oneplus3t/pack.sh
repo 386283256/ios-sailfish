@@ -26,12 +26,13 @@ $PY "$repo/tools/mkpayload.py" "$kern" "$repo/out/oneplus3t.adt" "$repo/out/onep
 	--cmdline "$cmd" "${ramdisk_args[@]}" \
 	--blob GPU-PM4="$fw/pm4.bin" \
 	--blob GPU-PFP="$fw/pfp.bin" \
-	--blob GPU-ZAP-MDT="$fw/a530_zap.mdt" \
-	--blob GPU-ZAP-SEG="$fw/a530_zap.b02" \
+	--blob GPU-ZAP-MDT="$fw/a530_zap-pro.mdt" \
+	--blob GPU-ZAP-SEG="$fw/a530_zap-pro.b02" \
 	--blob WLAN-OTP="$fw/otp30.bin" \
 	--blob WLAN-FW="$fw/qwlan30.bin" \
 	--blob WLAN-BDF="$fw/bdwlan30.bin" \
-	--blob WLAN-BDF-80="$fw/bdwlan30.b0e"
+	--blob WLAN-BDF-0e="$fw/bdwlan30.b0e" \
+	--blob WLAN-BDF-11="$fw/bdwlan30.b11"
 PYTHON=$PY WDT_SECS=${WDT_SECS:-0} bash "$repo/shim/build-oneplus3t.sh" "$stock" "$repo/out/oneplus3t-payload.bin"
 cp "$repo/shim/out/oneplus3t-boot.img" "$out"
 echo "boot image: $out"

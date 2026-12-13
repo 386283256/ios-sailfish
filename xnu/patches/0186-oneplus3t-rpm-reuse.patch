@@ -1,0 +1,18 @@
+--- a/bsd/dev/sweet_rpm.c	2026-12-13 23:09:54.720654200 +0800
++++ b/bsd/dev/sweet_rpm.c	2026-12-13 23:09:54.724037500 +0800
+@@ -284,6 +284,15 @@
+ 		    rpm.tx.len, *rpm.tx.head, *rpm.tx.tail, rpm.rx.len, *rpm.rx.head, *rpm.rx.tail);
+ 		rpm.mapped = true;
+ 	}
++	/* OnePlus 3T shim already negotiated rpm_requests on LCID 1 for display/touch rails. */
++	if (*rpm.tx.head != 0 && *rpm.tx.head == *rpm.tx.tail && *rpm.rx.head == *rpm.rx.tail) {
++		rpm.up = rpm.remote_open = rpm.open_acked = true;
++		if (rpm.msg_id < 0x33540100u) {
++			rpm.msg_id = 0x33540100u;
++		}
++		printf("SWEET RPM: reusing open shim channel (tx=%u rx=%u)\n", *rpm.tx.head, *rpm.rx.tail);
++		return true;
++	}
+ 	/* As Linux: our write index and read index start over, then negotiate. */
+ 	rpm.up = rpm.remote_open = rpm.open_acked = false;
+ 	*rpm.tx.head = 0;
