@@ -21,10 +21,12 @@ jobs:
 
       - name: Install build dependencies
         run: |
-          brew install meson ninja python@3.12
+          brew install meson ninja python@3.12 bison flex
           mkdir -p research
           python3.12 -m venv research/venv
-          research/venv/bin/pip install --upgrade pip mako pyyaml
+          research/venv/bin/pip install --upgrade pip mako pyyaml packaging setuptools
+          echo "/opt/homebrew/opt/bison/bin" >> "$GITHUB_PATH"
+          echo "/opt/homebrew/opt/flex/bin" >> "$GITHUB_PATH"
           echo "$PWD/research/venv/bin" >> "$GITHUB_PATH"
           xcrun --sdk iphoneos --show-sdk-path
           xcodebuild -version
