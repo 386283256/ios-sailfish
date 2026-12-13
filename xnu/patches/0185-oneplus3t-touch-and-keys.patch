@@ -1,0 +1,167 @@
+--- a/bsd/dev/sweet_keys.c	2026-12-13 20:20:03.765187000 +0800
++++ b/bsd/dev/sweet_keys.c	2026-12-13 20:20:03.842901100 +0800
+@@ -35,14 +35,14 @@
+ #define KEYS_APIDS       256u            /* core is 0xc00: map 0x800 + 4n */
+ #define KEYS_PON_RT      0x0810u
+ #define KEYS_NO_APID     0xffffu
+-/* pinctrl@1010000, one 4 KiB tile per GPIO: CFG +0, IN_OUT +4 */
+-#define KEYS_TLMM_PA     0x01010000u
+-#define KEYS_GPIO_VOLUP  126u
+-#define KEYS_GPIO_VOLDN  121u
++/* OP3T PM8994 SID 0 GPIOs: gpio@c100 (GPIO 2 = vol_down), gpio@c200 (GPIO 3 = vol_up) */
++#define KEYS_PMIC_VOLDN  0x0c1u
++#define KEYS_PMIC_VOLUP  0x0c2u
++#define KEYS_PMIC_GPIO_RT 0x10u
+ 
+ enum { KEY_POWER = 0, KEY_VOLUP = 1, KEY_HOME = 3 };
+ 
+-static vm_offset_t keys_core, keys_obs, keys_cnfg, keys_volup, keys_voldn;
++static vm_offset_t keys_core, keys_obs, keys_cnfg;
+ static uint16_t keys_pon_apid = KEYS_NO_APID;
+ static uint32_t keys_version, keys_last_status;
+ static bool keys_started;
+@@ -201,24 +201,6 @@
+ 	return ok;
+ }
+ 
+-static vm_offset_t
+-keys_gpio_map(uint32_t gpio)
+-{
+-	vm_offset_t tile = ml_io_map(KEYS_TLMM_PA + 0x1000u * gpio, 0x1000);
+-	if (tile == 0) {
+-		return 0;
+-	}
+-	uint32_t cfg = keys_rd(tile, 0);
+-	printf("SWEET KEYS: gpio%u cfg=%#x in=%u\n", gpio, cfg, keys_rd(tile, 4) & 1u);
+-	if ((cfg & 3u) != 3u || (cfg & 0x200u) != 0) {
+-		/* function 0 (GPIO), input, 2 mA, pull-up */
+-		*(volatile uint32_t *)tile = 3u;
+-		__asm__ volatile("dsb sy" ::: "memory");
+-		printf("SWEET KEYS: gpio%u set to input pull-up (cfg %#x)\n", gpio, keys_rd(tile, 0));
+-	}
+-	return tile;
+-}
+-
+ static void
+ keys_wait(void)
+ {
+@@ -237,12 +219,14 @@
+ 	(void)arg;
+ 	(void)result;
+ 	for (;;) {
+-		uint8_t pon = 0;
++		uint8_t pon = 0, vup = 0, vdn = 0;
+ 		bool pok = keys_read(keys_pon_apid, KEYS_PON_RT, &pon);
++		bool vup_ok = sweet_pmic_read(KEYS_PMIC_VOLUP, KEYS_PMIC_GPIO_RT, &vup);
++		bool vdn_ok = sweet_pmic_read(KEYS_PMIC_VOLDN, KEYS_PMIC_GPIO_RT, &vdn);
+ 		int now[3] = {
+ 			!!(pon & 1u),
+-			!(keys_rd(keys_volup, 4) & 1u),
+-			!(keys_rd(keys_voldn, 4) & 1u),
++			vup_ok ? !(vup & 1u) : state[1],
++			vdn_ok ? !(vdn & 1u) : state[2],
+ 		};
+ 		if (!pok && keys_pon_apid != KEYS_NO_APID && (errors++ % 250u) == 0) {
+ 			printf("SWEET KEYS: PON read error arb-status=%#x\n", keys_last_status);
+@@ -274,9 +258,7 @@
+ 	}
+ 	keys_core = ml_io_map(KEYS_CORE_PA, 0x1000);
+ 	keys_cnfg = ml_io_map(KEYS_CNFG_PA, 0x1000);
+-	keys_volup = keys_gpio_map(KEYS_GPIO_VOLUP);
+-	keys_voldn = keys_gpio_map(KEYS_GPIO_VOLDN);
+-	if (!keys_core || !keys_cnfg || !keys_volup || !keys_voldn) {
++	if (!keys_core || !keys_cnfg) {
+ 		printf("SWEET KEYS: MMIO mapping failed\n");
+ 		return;
+ 	}
+@@ -292,10 +274,12 @@
+ 			keys_pon_apid = KEYS_NO_APID;
+ 		}
+ 	}
+-	uint8_t pon = 0;
++	uint8_t pon = 0, vup = 0, vdn = 0;
+ 	bool pok = keys_read(keys_pon_apid, KEYS_PON_RT, &pon);
+-	printf("SWEET KEYS: arb=%#x pon-apid=%u pon=%#x/%d (Home = volume down)\n",
+-	    keys_version, keys_pon_apid, pon, pok);
++	bool vup_ok = sweet_pmic_read(KEYS_PMIC_VOLUP, KEYS_PMIC_GPIO_RT, &vup);
++	bool vdn_ok = sweet_pmic_read(KEYS_PMIC_VOLDN, KEYS_PMIC_GPIO_RT, &vdn);
++	printf("SWEET KEYS: arb=%#x pon-apid=%u pon=%#x/%d volup=%#x/%d voldn=%#x/%d (Home = volume down)\n",
++	    keys_version, keys_pon_apid, pon, pok, vup, vup_ok, vdn, vdn_ok);
+ 	if (!pok) {
+ 		printf("SWEET KEYS: power key unreadable; volume keys only\n");
+ 		keys_pon_apid = KEYS_NO_APID;
+--- a/bsd/dev/sweet_touch.c	2026-12-13 20:20:03.835834500 +0800
++++ b/bsd/dev/sweet_touch.c	2026-12-13 20:20:03.842901100 +0800
+@@ -38,14 +38,14 @@
+ void sweet_touch_init(void);
+ 
+ #define TOUCH_GCC_VOTE_PA 0x00352000u   /* +4: APCS_CLOCK_BRANCH_ENA_VOTE */
+-#define TOUCH_GCC_QUP_PA  0x0031d000u   /* +8: QUP3 I2C CBCR, +0x20: RCGR */
+-#define TOUCH_QUP_PA      0x07577000u
++#define TOUCH_GCC_QUP_PA  0x00330000u   /* +8: BLSP2 QUP6 I2C CBCR, +0x20: RCGR */
++#define TOUCH_QUP_PA      0x075ba000u   /* BLSP2 QUP6 (i2c12) */
+ #define TOUCH_TLMM_PA     0x01010000u   /* one 4 KiB tile per GPIO: CFG +0, IN_OUT +4 */
+-#define TOUCH_SDA         47u
+-#define TOUCH_SCL         48u
++#define TOUCH_SDA         87u
++#define TOUCH_SCL         88u
+ #define TOUCH_RESET       89u
+ #define TOUCH_ATTN        125u
+-#define TOUCH_SWITCH      80u
++#define TOUCH_SWITCH      49u           /* OP3T synaptics,1v8-gpio (active high) */
+ #define TOUCH_ADDR        0x20u
+ #define TOUCH_MAX         10u
+ 
+@@ -186,8 +186,8 @@
+ static bool
+ touch_clocks(void)
+ {
+-	touch_wr(st.vote, 4, touch_rd(st.vote, 4) | (1u << 17));      /* BLSP1 AHB */
+-	touch_wr(st.gccqup, 8, touch_rd(st.gccqup, 8) | 1u);         /* QUP3 I2C */
++	touch_wr(st.vote, 4, touch_rd(st.vote, 4) | (1u << 15));      /* BLSP2 AHB */
++	touch_wr(st.gccqup, 8, touch_rd(st.gccqup, 8) | 1u);         /* QUP6 I2C */
+ 	for (unsigned i = 0; i < 1000; i++) {
+ 		if (!(touch_rd(st.gccqup, 8) & (1u << 31))) {
+ 			printf("SWEET TOUCH: clocks on (vote=%#x cbcr=%#x rcgr=%#x/%#x)\n",
+@@ -197,7 +197,7 @@
+ 		}
+ 		delay(1);
+ 	}
+-	printf("SWEET TOUCH: QUP3 I2C clock stays off (cbcr=%#x)\n", touch_rd(st.gccqup, 8));
++	printf("SWEET TOUCH: QUP6 I2C clock stays off (cbcr=%#x)\n", touch_rd(st.gccqup, 8));
+ 	return false;
+ }
+ 
+@@ -529,8 +529,9 @@
+ 	int rails = 1;
+ 	(void)PE_parse_boot_argn("sweetrpm", &rails, sizeof(rails));
+ 	if (rails) {
++		/* OP3T: L22=3.0V (vdd_2v8); NEVER touch L18 (3.3V OLED panel rail). */
+ 		static const struct { unsigned ldo; uint32_t uv; } on[] = {
+-			{6, 1800000}, {17, 3300000}, {18, 1800000}, {19, 2850000}, {23, 1800000},
++			{22, 3000000},
+ 		};
+ 		for (unsigned i = 0; i < sizeof(on) / sizeof(on[0]); i++) {
+ 			(void)sweet_rpm_ldoa(on[i].ldo, on[i].uv);
+@@ -553,15 +554,16 @@
+ 	if (!touch_clocks()) {
+ 		goto out;
+ 	}
+-	touch_gpio(4, 0, 0, 2, true, false);    /* I2C mux to the AP */
+-	touch_gpio(0, 3, 0, 8, false, false);   /* blsp_i2c3, no pull (board pull-ups) */
++	touch_gpio(4, 0, 0, 2, true, true);     /* OP3T 1v8-gpio (GPIO 49) high */
++	touch_wait(10);
++	touch_gpio(0, 3, 0, 8, false, false);   /* blsp_i2c12, no pull (board pull-ups) */
+ 	touch_gpio(1, 3, 0, 8, false, false);
+ 	touch_gpio(3, 0, 3, 16, false, false);  /* attention: input, pull-up */
+-	/* DT: reset-active-ms 1, reset-delay-ms 20; give the firmware more time to boot. */
++	/* OP3T DT: reset-delay-ms 200. */
+ 	touch_gpio(2, 0, 3, 16, true, false);
+-	touch_wait(2);
++	touch_wait(10);
+ 	touch_gpio(2, 0, 3, 16, true, true);
+-	touch_wait(150);
++	touch_wait(200);
+ 	printf("SWEET TOUCH: after reset: sda=%u scl=%u attn=%u mux=%#x/%u\n",
+ 	    touch_rd(st.gpio[0], 4) & 1u, touch_rd(st.gpio[1], 4) & 1u, touch_rd(st.gpio[3], 4) & 1u,
+ 	    touch_rd(st.gpio[4], 0), touch_rd(st.gpio[4], 4) & 1u);
