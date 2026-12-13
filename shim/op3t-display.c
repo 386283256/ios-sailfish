@@ -89,7 +89,7 @@ int op3t_test_core(struct op3t_report *report)
     report->display_status=-1;
     mark(1);
     report->rpm_status=op3t_rpm_votes(&io,&report->votes);
-    if (report->rpm_status || report->votes!=5) return -1;
+    if (report->rpm_status || report->votes!=6) return -1;
     struct op3t_platform p;
     p.prepare=0;
     p.rd=read32;

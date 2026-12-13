@@ -156,16 +156,17 @@ static inline int op3t_rpm_votes(const struct rpm_io *io,unsigned *confirmed) {
     /* Active-set votes only. Do not remove any pre-existing votes on failure. */
     static const struct { unsigned type,id,uv,ma; } rails[]={
         {RPM_LDO,18,3300000,62},{RPM_SMPS,5,2150000,62},
-        {RPM_LDO,2,1250000,18},{RPM_LDO,28,925000,17}
+        {RPM_LDO,2,1250000,18},{RPM_LDO,28,925000,17},
+        {RPM_LDO,22,3000000,20}
     };
     struct rpm_link s;
     *confirmed=0;
     int rc=op3t_rpm_connect(&s,io);
     if(rc) return rc;
-    for(unsigned i=0;i<5;i++) {
+    for(unsigned i=0;i<6;i++) {
         OP3T_VOTE_TRACE(2*i);
         unsigned msg=0x33540001u+i;
-        if (i<4) {
+        if (i<5) {
             unsigned tx[]={0x10009,0,64,0,RPM_REQ,56,msg,0,rails[i].type,rails[i].id,36,
                            0x6e657773,4,1,0x7675,4,rails[i].uv,0x616d,4,rails[i].ma};
             rc=rpm_push(&s,tx,20);
@@ -209,7 +210,7 @@ static inline int op3t_power_then_display(const struct rpm_io *io,
     report->command=0;
     report->display_status=-1;
     report->rpm_status=op3t_rpm_votes(io,&report->votes);
-    if (report->rpm_status || report->votes!=5) return -1;
+    if (report->rpm_status || report->votes!=6) return -1;
     report->display_status=display(core_prepare,&report->command);
     return report->display_status;
 }
