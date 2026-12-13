@@ -31,7 +31,7 @@ jobs:
 
       - name: Clone and patch Mesa
         run: |
-          git clone --depth 1 https://github.com/mesa3d/mesa.git research/mesa
+          git clone --depth 1 https://gitlab.freedesktop.org/mesa/mesa.git research/mesa
           git -C research/mesa apply --3way "$PWD/tools/sweetgl/mesa.patch" || patch -p1 -d research/mesa < tools/sweetgl/mesa.patch
 
       - name: Configure Mesa for iOS arm64 (Kryo-clean)
@@ -126,3 +126,4 @@ jobs:
           name: sweetgl-dylib
           path: tools/sweetgl/out/sweetgl.dylib
           retention-days: 14
+
