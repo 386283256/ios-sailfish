@@ -1,5 +1,5 @@
 --- a/bsd/dev/sailfish_wlan.c	2026-12-14 01:10:40.586704400 +0800
-+++ b/bsd/dev/sailfish_wlan.c	2026-12-14 01:12:00.037922800 +0800
++++ b/bsd/dev/sailfish_wlan.c	2026-12-14 02:20:51.760162900 +0800
 @@ -1974,9 +1974,9 @@
  #define WL_NETS 32u
  static struct wl_net {
@@ -105,7 +105,7 @@
  static bool
  wl_install_key(uint32_t idx, uint32_t flags, const uint8_t *key, const uint8_t *rsc)
  {
-+	bool tkip = (flags == 1 && wl_rsn[7] == 2);
++	bool tkip = (flags == 1 && wl_bss.rsn_len >= 8 && wl_bss.rsn[7] == 2);
 +	uint32_t kbytes = tkip ? 32u : 16u;
  	uint32_t *w = wl_wmi_begin(WMI_VDEV_INSTALL_KEY_CMDID, TAG_INSTALL_KEY, 92);
  	wl_put_mac(&w[1], wl_bss.bssid);
@@ -193,7 +193,7 @@
  			if (!wl_rsn_check()) {
  				printf("SAILFISH WLAN: join: unsupported security (need WPA2-PSK with CCMP)\n");
 --- a/bsd/dev/sweet_keys.c	2026-12-14 01:10:40.691753400 +0800
-+++ b/bsd/dev/sweet_keys.c	2026-12-14 01:12:00.038919800 +0800
++++ b/bsd/dev/sweet_keys.c	2026-12-14 02:20:51.760162900 +0800
 @@ -215,6 +215,7 @@
  {
  	static const int code[3] = {KEY_POWER, KEY_VOLUP, KEY_HOME};
