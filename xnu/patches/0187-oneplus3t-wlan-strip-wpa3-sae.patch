@@ -1,5 +1,5 @@
 --- a/bsd/dev/sailfish_wlan.c	2026-12-14 01:10:40.586704400 +0800
-+++ b/bsd/dev/sailfish_wlan.c	2026-12-14 20:26:30.925340100 +0800
++++ b/bsd/dev/sailfish_wlan.c	2026-12-14 21:59:03.501288700 +0800
 @@ -1974,9 +1974,9 @@
  #define WL_NETS 32u
  static struct wl_net {
@@ -101,6 +101,15 @@
  				}
  			}
  			/* Our network: prefer 2.4 GHz (no passive/DFS rules), then the stronger signal. */
+@@ -2431,7 +2495,7 @@
+ 		}
+ 		(void)wl_htc_poll(1);
+ 	}
+-	uint16_t flags1 = (uint16_t)((mgmt ? 17u : 16u) << 6 | 1u << 11), id = ++wl_tx_id;
++	uint16_t flags1 = (uint16_t)((mgmt ? 17u : 16u) << 6 | (mgmt || wl_net_up ? (1u << 11) : 0u)), id = ++wl_tx_id;
+ 	uint32_t slot = id % WL_TXSLOTS, fo = D_TXF + 2048 * slot, lo = D_TXFRAG + 16 * slot;
+ 	uint8_t *f = (uint8_t *)(wl_dma + fo), *p = wl_htc_tx_payload(&ce4);
+ 	volatile uint32_t *frag = (volatile uint32_t *)(wl_dma + lo);
 @@ -2441,7 +2505,7 @@
  	frag[1] = len;
  	frag[2] = frag[3] = 0;
@@ -176,7 +185,25 @@
  	bool have_ptk = false, done = false;
  	if (wl_use_pmk) {
  		memcpy(pmk, wl_pmk_given, sizeof(pmk));
-@@ -2678,7 +2749,7 @@
+@@ -2652,9 +2723,14 @@
+ 			memcpy(r + EK_REPLAY, e + EK_REPLAY, 8);
+ 			wl_hmac_sha1(ptk, 16, r, rl, NULL, 0, mic);
+ 			memcpy(r + EK_MIC, mic, 16);
+-			bool sent = wl_data_tx(wl_bss.bssid, 0x888e, r, rl) && wl_tx_wait(1000);
+-			printf("SAILFISH WLAN: EAPOL 3/4 (info %#x, GTK %s id %u) -> 4/4 %s (tx status %u)\n", info, gtk_ok ? "ok" : "MISSING",
+-			    gtk_id, sent ? "sent" : "SEND FAILED", wl_txc_status);
++			bool sent = wl_data_tx(wl_bss.bssid, 0x888e, r, rl) && wl_tx_wait(500);
++			if (!sent) {
++				printf("SAILFISH WLAN: 4/4 retry (id=%u slot=%u txc_id=%d txc_n=%u st=%u)\n",
++				    wl_tx_id, wl_tx_id % WL_TXSLOTS, wl_txc_id, wl_txc_n, wl_txc_status);
++				sent = wl_data_tx(wl_bss.bssid, 0x888e, r, rl) && wl_tx_wait(500);
++			}
++			printf("SAILFISH WLAN: EAPOL 3/4 (info %#x, GTK %s id %u) -> 4/4 %s (id=%u txc_id=%d txc_n=%u st=%u)\n", info, gtk_ok ? "ok" : "MISSING",
++			    gtk_id, sent ? "sent" : "SEND FAILED", wl_tx_id, wl_txc_id, wl_txc_n, wl_txc_status);
+ 			done = gtk_ok && wl_install_key(0, 0, ptk + 32, NULL) && wl_install_key(gtk_id, 1, gtk, rsc);
+ 			if (!done) {
+ 				break;
+@@ -2678,7 +2754,7 @@
  wl_rekey(void)
  {
  	static uint8_t e[512], r[EK_DATA], kd[256];
@@ -185,7 +212,16 @@
  	uint32_t n = wl_eapol_len;
  	memcpy(e, wl_eapol, n);
  	wl_eapol_len = 0;
-@@ -3610,13 +3681,8 @@
+@@ -3494,7 +3570,7 @@
+ 	wl_put_mac(w, wl_bss.bssid);
+ 	w[3] = 1;                                       /* new assoc */
+ 	w[4] = aid;
+-	w[5] = 0x1u | 0x4u;                             /* AUTH, NEED_PTK_4_WAY */
++	w[5] = 0x1u;                                    /* AUTH (no NEED_PTK_4_WAY: do not hold 4/4) */
+ 	w[6] = wl_bss.cap;
+ 	w[7] = 10;
+ 	w[12] = 1;                                      /* nss */
+@@ -3610,13 +3686,8 @@
  			wl_bss.ch = n->ch;
  			wl_bss.snr = n->snr;
  			wl_bss.cap = n->cap;
@@ -202,7 +238,7 @@
  			if (!wl_rsn_check()) {
  				printf("SAILFISH WLAN: join: unsupported security (need WPA2-PSK with CCMP)\n");
 --- a/bsd/dev/sweet_keys.c	2026-12-14 01:10:40.691753400 +0800
-+++ b/bsd/dev/sweet_keys.c	2026-12-14 20:26:30.926338300 +0800
++++ b/bsd/dev/sweet_keys.c	2026-12-14 21:59:03.501288700 +0800
 @@ -215,6 +215,7 @@
  {
  	static const int code[3] = {KEY_POWER, KEY_VOLUP, KEY_HOME};
