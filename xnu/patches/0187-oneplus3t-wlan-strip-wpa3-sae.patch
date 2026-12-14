@@ -1,5 +1,5 @@
 --- a/bsd/dev/sailfish_wlan.c	2026-12-14 01:10:40.586704400 +0800
-+++ b/bsd/dev/sailfish_wlan.c	2026-12-14 02:20:51.760162900 +0800
++++ b/bsd/dev/sailfish_wlan.c	2026-12-14 20:26:30.925340100 +0800
 @@ -1974,9 +1974,9 @@
  #define WL_NETS 32u
  static struct wl_net {
@@ -101,6 +101,15 @@
  				}
  			}
  			/* Our network: prefer 2.4 GHz (no passive/DFS rules), then the stronger signal. */
+@@ -2441,7 +2505,7 @@
+ 	frag[1] = len;
+ 	frag[2] = frag[3] = 0;
+ 	p[0] = 1;                                       /* TX_FRM */
+-	p[1] = (uint8_t)(1u | (mgmt ? 3u : 1u) << 5);   /* MAC header present, type MGMT / NATIVE_WIFI */
++	p[1] = (uint8_t)(1u | (mgmt ? 3u : 1u) << 5 | (!mgmt && !wl_net_up ? 0x06u : 0u));   /* MAC header present, type MGMT / NATIVE_WIFI, NO_AGGR|NO_ENCRYPT for EAPOL */
+ 	p[2] = flags1 & 0xff;                           /* vdev 0, ext tid, POSTPONED */
+ 	p[3] = flags1 >> 8;
+ 	p[4] = len & 0xff;
 @@ -2507,19 +2571,25 @@
  static bool
  wl_install_key(uint32_t idx, uint32_t flags, const uint8_t *key, const uint8_t *rsc)
@@ -193,7 +202,7 @@
  			if (!wl_rsn_check()) {
  				printf("SAILFISH WLAN: join: unsupported security (need WPA2-PSK with CCMP)\n");
 --- a/bsd/dev/sweet_keys.c	2026-12-14 01:10:40.691753400 +0800
-+++ b/bsd/dev/sweet_keys.c	2026-12-14 02:20:51.760162900 +0800
++++ b/bsd/dev/sweet_keys.c	2026-12-14 20:26:30.926338300 +0800
 @@ -215,6 +215,7 @@
  {
  	static const int code[3] = {KEY_POWER, KEY_VOLUP, KEY_HOME};
