@@ -1,5 +1,5 @@
 --- a/bsd/dev/sailfish_wlan.c	2026-12-14 01:10:40.586704400 +0800
-+++ b/bsd/dev/sailfish_wlan.c	2026-12-14 21:59:03.501288700 +0800
++++ b/bsd/dev/sailfish_wlan.c	2026-12-14 23:04:01.489230600 +0800
 @@ -1974,9 +1974,9 @@
  #define WL_NETS 32u
  static struct wl_net {
@@ -101,7 +101,7 @@
  				}
  			}
  			/* Our network: prefer 2.4 GHz (no passive/DFS rules), then the stronger signal. */
-@@ -2431,7 +2495,7 @@
+@@ -2431,17 +2495,17 @@
  		}
  		(void)wl_htc_poll(1);
  	}
@@ -110,12 +110,15 @@
  	uint32_t slot = id % WL_TXSLOTS, fo = D_TXF + 2048 * slot, lo = D_TXFRAG + 16 * slot;
  	uint8_t *f = (uint8_t *)(wl_dma + fo), *p = wl_htc_tx_payload(&ce4);
  	volatile uint32_t *frag = (volatile uint32_t *)(wl_dma + lo);
-@@ -2441,7 +2505,7 @@
+-	uint32_t pre = ((len < 50 ? len : 50) + 3) & ~3u, pa = WL_DMA_PA + (mgmt ? fo : lo);
++	uint32_t pre = (!mgmt && !wl_net_up && len >= 32u) ? 32u : (((len < 50 ? len : 50) + 3) & ~3u), pa = WL_DMA_PA + (mgmt ? fo : lo);
+ 	memcpy(f, fr, len);
+ 	frag[0] = WL_DMA_PA + fo;
  	frag[1] = len;
  	frag[2] = frag[3] = 0;
  	p[0] = 1;                                       /* TX_FRM */
 -	p[1] = (uint8_t)(1u | (mgmt ? 3u : 1u) << 5);   /* MAC header present, type MGMT / NATIVE_WIFI */
-+	p[1] = (uint8_t)(1u | (mgmt ? 3u : 1u) << 5 | (!mgmt && !wl_net_up ? 0x06u : 0u));   /* MAC header present, type MGMT / NATIVE_WIFI, NO_AGGR|NO_ENCRYPT for EAPOL */
++	p[1] = (uint8_t)(1u | (mgmt ? 3u : 1u) << 5 | (!mgmt && !wl_net_up ? 0x0eu : 0u));   /* MAC header present, type MGMT / NATIVE_WIFI, NO_AGGR|NO_ENCRYPT|NO_CLASSIFY */
  	p[2] = flags1 & 0xff;                           /* vdev 0, ext tid, POSTPONED */
  	p[3] = flags1 >> 8;
  	p[4] = len & 0xff;
@@ -221,7 +224,30 @@
  	w[6] = wl_bss.cap;
  	w[7] = 10;
  	w[12] = 1;                                      /* nss */
-@@ -3610,13 +3686,8 @@
+@@ -3513,16 +3589,17 @@
+ 		return false;
+ 	}
+ 
++	uint32_t auth[5] = { 0, 0, 0, 3, 1 };           /* peer param AUTHORIZE = 1 before 4-way so firmware releases 4/4 */
++	wl_put_mac(&auth[1], wl_bss.bssid);
++	if (!wl_wmi_simple(WMI_PEER_SET_PARAM_CMDID, TAG_PEER_SET_PARAM, auth, 5)) {
++		return false;
++	}
++
+ 	wl_step("4-way handshake");
+ 	if (!wl_4way()) {
+ 		printf("SAILFISH WLAN: 4-way handshake FAILED (%u MSDUs received)\n", wl_htt_rx);
+ 		return false;
+ 	}
+-	uint32_t auth[5] = { 0, 0, 0, 3, 1 };           /* peer param AUTHORIZE = 1 */
+-	wl_put_mac(&auth[1], wl_bss.bssid);
+-	if (!wl_wmi_simple(WMI_PEER_SET_PARAM_CMDID, TAG_PEER_SET_PARAM, auth, 5)) {
+-		return false;
+-	}
+ 	printf("SAILFISH WLAN: CONNECTED to \"%s\" (WPA2-PSK, CCMP)\n", wl_ssid);
+ 	return true;
+ }
+@@ -3610,13 +3687,8 @@
  			wl_bss.ch = n->ch;
  			wl_bss.snr = n->snr;
  			wl_bss.cap = n->cap;
@@ -238,7 +264,7 @@
  			if (!wl_rsn_check()) {
  				printf("SAILFISH WLAN: join: unsupported security (need WPA2-PSK with CCMP)\n");
 --- a/bsd/dev/sweet_keys.c	2026-12-14 01:10:40.691753400 +0800
-+++ b/bsd/dev/sweet_keys.c	2026-12-14 21:59:03.501288700 +0800
++++ b/bsd/dev/sweet_keys.c	2026-12-14 23:04:01.489230600 +0800
 @@ -215,6 +215,7 @@
  {
  	static const int code[3] = {KEY_POWER, KEY_VOLUP, KEY_HOME};
