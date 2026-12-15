@@ -1,6 +1,41 @@
---- a/bsd/dev/sailfish_wlan.c	2026-12-15 22:22:58.505067000 +0800
-+++ b/bsd/dev/sailfish_wlan.c	2026-12-15 22:22:58.739990100 +0800
-@@ -1974,9 +1974,9 @@
+--- a/bsd/dev/sailfish_wlan.c
++++ b/bsd/dev/sailfish_wlan.c
+@@ -1453,7 +1453,7 @@
+ static uint32_t wl_htt_types;                   /* HTT T2H message types seen (logged once each) */
+ static int32_t wl_txc_id = -1;                  /* last HTT tx completion: msdu id, status */
+ static uint16_t wl_txc_n;                       /* tx completions so far (data and management) */
+-static uint32_t wl_txc_status;
++static uint32_t wl_txc_status, wl_txc_st[8], wl_htt_cnt[24];
+ static uint8_t wl_eapol[512];                   /* last EAPOL-Key frame received */
+ static uint32_t wl_eapol_len;
+ static bool wl_net_up;                          /* connected: data frames go to the IOKit interface */
+@@ -1602,9 +1602,14 @@
+ 				}
+ 				r += 4 + rl;
+ 			}
+-			if (eid == wl_htt_ep && len - tl >= 1 && f[8] < 32 && !(wl_htt_types & (1u << f[8]))) {
+-				wl_htt_types |= 1u << f[8];
+-				printf("SAILFISH WLAN: HTT msg type %u (%u bytes)\n", f[8], len - tl);
++			if (eid == wl_htt_ep && len - tl >= 1) {
++				if (f[8] < 24) {
++					wl_htt_cnt[f[8]]++;
++				}
++				if (f[8] < 32 && !(wl_htt_types & (1u << f[8]))) {
++					wl_htt_types |= 1u << f[8];
++					printf("SAILFISH WLAN: HTT msg type %u (%u bytes)\n", f[8], len - tl);
++				}
+ 			}
+ 			if (eid == wl_htt_ep && len - tl >= 48 && f[8] == 1) {
+ 				/*
+@@ -1673,6 +1678,7 @@
+ 			if (eid == wl_htt_ep && len - tl >= 6 && f[8] == 7) {  /* TX_COMPL_IND: status, count, ids */
+ 				uint32_t nm = f[10];
+ 				wl_txc_status = f[9] & 7u;
++				wl_txc_st[wl_txc_status & 7u] += nm;
+ 				wl_txc_n = (uint16_t)(wl_txc_n + nm);
+ 				if (nm && 12 + 2 * nm <= 8 + len) {
+ 					wl_txc_id = f[10 + 2 * nm] | f[11 + 2 * nm] << 8;     /* the last one */
+@@ -1974,9 +1980,9 @@
  #define WL_NETS 32u
  static struct wl_net {
  	uint8_t bssid[6], ssid_len, ssid[32];
@@ -12,7 +47,7 @@
  } wl_nets[WL_NETS];
  static uint32_t wl_nnets, wl_scan_next;         /* entries; next one SCAN_RESULT returns */
  static volatile bool wl_scan_req;               /* wifid asked for a scan (SCAN_REQ): wl_run does it */
-@@ -2005,6 +2005,68 @@
+@@ -2005,6 +2011,68 @@
  	return fo + *flen <= wl_msg_len ? &wl_msg[fo] : NULL;
  }
  
@@ -81,7 +116,7 @@
  /* Scan all channels (the first time: channel list and vdev 0 too); wl_nets gets every BSS. */
  static bool
  wl_scan(void)
-@@ -2132,8 +2194,8 @@
+@@ -2132,8 +2200,8 @@
  			net->snr = snr;
  			net->bint = fr[32] | fr[33] << 8;
  			net->cap = fr[34] | fr[35] << 8;
@@ -92,7 +127,7 @@
  			net->ssid_len = 0;
  			char ssid[33] = "";
  			const uint8_t *rsn = NULL;
-@@ -2147,6 +2209,8 @@
+@@ -2147,6 +2215,8 @@
  					ssid[fr[o + 1]] = 0;
  				} else if (fr[o] == 0x30 && fr[o + 1] + 2u <= sizeof(wl_bss.rsn)) {
  					rsn = &fr[o];
@@ -101,12 +136,12 @@
  				}
  			}
  			/* Our network: prefer 2.4 GHz (no passive/DFS rules), then the stronger signal. */
-@@ -2431,17 +2495,17 @@
+@@ -2431,17 +2501,17 @@
  		}
  		(void)wl_htc_poll(1);
  	}
 -	uint16_t flags1 = (uint16_t)((mgmt ? 17u : 16u) << 6 | 1u << 11), id = ++wl_tx_id;
-+	uint16_t flags1 = (uint16_t)((mgmt ? 17u : 16u) << 6 | (mgmt || wl_net_up ? (1u << 11) : 0u)), id = ++wl_tx_id;
++	uint16_t flags1 = (uint16_t)((mgmt ? 17u : 16u) << 6 | (mgmt ? (1u << 11) : 0u)), id = ++wl_tx_id;
  	uint32_t slot = id % WL_TXSLOTS, fo = D_TXF + 2048 * slot, lo = D_TXFRAG + 16 * slot;
  	uint8_t *f = (uint8_t *)(wl_dma + fo), *p = wl_htc_tx_payload(&ce4);
  	volatile uint32_t *frag = (volatile uint32_t *)(wl_dma + lo);
@@ -118,11 +153,11 @@
  	frag[2] = frag[3] = 0;
  	p[0] = 1;                                       /* TX_FRM */
 -	p[1] = (uint8_t)(1u | (mgmt ? 3u : 1u) << 5);   /* MAC header present, type MGMT / NATIVE_WIFI */
-+	p[1] = (uint8_t)(1u | (mgmt ? 3u : 1u) << 5 | (!mgmt && !wl_net_up ? 0x0eu : 0u));   /* MAC header present, type MGMT / NATIVE_WIFI, NO_AGGR|NO_ENCRYPT|NO_CLASSIFY */
++	p[1] = (uint8_t)(1u | (mgmt ? 3u : 1u) << 5 | (mgmt ? 0u : (wl_net_up ? 0x02u : 0x0eu)));   /* MAC header present, type MGMT / NATIVE_WIFI, NO_AGGR (+ NO_ENCRYPT|NO_CLASSIFY pre-link) */
  	p[2] = flags1 & 0xff;                           /* vdev 0, ext tid, POSTPONED */
  	p[3] = flags1 >> 8;
  	p[4] = len & 0xff;
-@@ -2507,19 +2571,25 @@
+@@ -2507,19 +2577,32 @@
  static bool
  wl_install_key(uint32_t idx, uint32_t flags, const uint8_t *key, const uint8_t *rsc)
  {
@@ -142,18 +177,25 @@
 -	w = wl_tlv(w + 23, TAG_ARRAY_BYTE, 16);
 -	memcpy(w, key, 16);
 -	if (!wl_wmi_send(w + 4)) {
-+	w[20] = 16;                                     /* cipher key len */
++	w[20] = kbytes;                                 /* cipher key len (16 AES, 32 TKIP) */
 +	if (tkip) {
 +		w[21] = 8;                                  /* tx_mic_len */
 +		w[22] = 8;                                  /* rx_mic_len */
 +	}
 +	w = wl_tlv(w + 23, TAG_ARRAY_BYTE, kbytes);
-+	memcpy(w, key, kbytes);
++	if (tkip) {
++		/* IEEE 802.11i GTK KDE puts AP TX MIC at +16 and AP RX MIC at +24; QCA6174 expects [tx_mic, rx_mic]. */
++		memcpy(w, key, 16);
++		memcpy((uint8_t *)w + 16, key + 24, 8);
++		memcpy((uint8_t *)w + 24, key + 16, 8);
++	} else {
++		memcpy(w, key, kbytes);
++	}
 +	if (!wl_wmi_send(w + (kbytes / 4u))) {
  		return false;
  	}
  	bool ok = wl_wmi_event(WMI_INSTALL_KEY_DONE_EVTID, 1000);
-@@ -2551,7 +2621,7 @@
+@@ -2551,7 +2634,7 @@
  	uint32_t caps = o + 2 <= end ? (o[0] | o[1] << 8) : 0;
  	printf("SAILFISH WLAN: AP RSN: group cipher %u, pairwise CCMP %s, AKM PSK %s, caps %#x\n", r[7], ccmp ? "yes" : "NO",
  	    psk ? "yes" : "NO", caps);
@@ -162,7 +204,7 @@
  }
  
  /* The PTK (KCK, KEK, TK) and the AP's last replay counter, for group rekeys. */
-@@ -2559,12 +2629,13 @@
+@@ -2559,12 +2642,13 @@
  
  /* GTK KDE in unwrapped key data kd (len bytes): key and id; false if absent. */
  static bool
@@ -179,7 +221,7 @@
  			return true;
  		}
  	}
-@@ -2576,7 +2647,7 @@
+@@ -2576,7 +2660,7 @@
  wl_4way(void)
  {
  	static uint8_t e[512], r[EK_DATA + sizeof(wl_rsn)], kd[256];
@@ -188,7 +230,7 @@
  	bool have_ptk = false, done = false;
  	if (wl_use_pmk) {
  		memcpy(pmk, wl_pmk_given, sizeof(pmk));
-@@ -2652,9 +2723,14 @@
+@@ -2652,9 +2736,14 @@
  			memcpy(r + EK_REPLAY, e + EK_REPLAY, 8);
  			wl_hmac_sha1(ptk, 16, r, rl, NULL, 0, mic);
  			memcpy(r + EK_MIC, mic, 16);
@@ -206,7 +248,7 @@
  			done = gtk_ok && wl_install_key(0, 0, ptk + 32, NULL) && wl_install_key(gtk_id, 1, gtk, rsc);
  			if (!done) {
  				break;
-@@ -2678,7 +2754,7 @@
+@@ -2678,7 +2767,7 @@
  wl_rekey(void)
  {
  	static uint8_t e[512], r[EK_DATA], kd[256];
@@ -215,7 +257,22 @@
  	uint32_t n = wl_eapol_len;
  	memcpy(e, wl_eapol, n);
  	wl_eapol_len = 0;
-@@ -3610,13 +3686,8 @@
+@@ -3266,10 +3355,12 @@
+ 		}
+ 		if (wl_ms() >= next) {                  /* status every 10 s */
+ 			next += 10000;
+-			printf("SAILFISH WLAN: run: tx %u (drop %u) rx %u, irqs %u, tx out %u, ifq %u, fw_ind %#x, ltssm %#x lnk %#x, %d.%d C (sensor %d.%d)\n", tx, txdrop,
++			printf("SAILFISH WLAN: run: tx %u (drop %u) rx %u, irqs %u, tx out %u, ifq %u, fw_ind %#x, ltssm %#x lnk %#x, %d.%d C (sensor %d.%d) txc %u/%u/%u/%u htt %u/%u/%u\n", tx, txdrop,
+ 			    wl_htt_rx - rx0, wl_irqs, (uint16_t)(wl_tx_id - wl_txc_n), wl_ifq_count, rd(wl_bar, Q_FW_IND),
+ 			    rd(wl_dbi, 0x728) & 0x3fu, rd(wl_dbi, DBI_LINK_STATUS) >> 16, wl_temp() / 10, (wl_temp() % 10 + 10) % 10,
+-			    wl_temp_max_id / 16, wl_temp_max_id % 16);
++			    wl_temp_max_id / 16, wl_temp_max_id % 16, wl_txc_st[0], wl_txc_st[1], wl_txc_st[2],
++			    wl_txc_st[3] + wl_txc_st[4] + wl_txc_st[5] + wl_txc_st[6] + wl_txc_st[7],
++			    wl_htt_cnt[18], wl_htt_cnt[1], wl_htt_cnt[7]);
+ 		}
+ 		mbuf_t m = NULL;
+ 		lck_mtx_lock(wl_ifq_lock);
+@@ -3610,13 +3701,8 @@
  			wl_bss.ch = n->ch;
  			wl_bss.snr = n->snr;
  			wl_bss.cap = n->cap;
@@ -231,8 +288,8 @@
  			wl_bss.found = true;
  			if (!wl_rsn_check()) {
  				printf("SAILFISH WLAN: join: unsupported security (need WPA2-PSK with CCMP)\n");
---- a/bsd/dev/sweet_keys.c	2026-12-15 22:22:58.637714900 +0800
-+++ b/bsd/dev/sweet_keys.c	2026-12-15 22:22:58.740995000 +0800
+--- a/bsd/dev/sweet_keys.c
++++ b/bsd/dev/sweet_keys.c
 @@ -215,6 +215,7 @@
  {
  	static const int code[3] = {KEY_POWER, KEY_VOLUP, KEY_HOME};

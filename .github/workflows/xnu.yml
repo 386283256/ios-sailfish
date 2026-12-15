@@ -44,7 +44,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Cache XNU build tree
+        id: xnu-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            dxb/build
+            dxb/fakeroot
+            dxb/xnu
+            dxb/.base-0186
+            dxb/kdk-cache
+          key: xnu-inc-v1-${{ inputs.macos_version || '13.5' }}-${{ inputs.kernel_config || 'DEVELOPMENT' }}-${{ inputs.machine_config || 'SWEET' }}-${{ hashFiles('xnu/patches/00*', 'xnu/patches/010*', 'xnu/patches/011*', 'xnu/patches/012*', 'xnu/patches/013*', 'xnu/patches/014*', 'xnu/patches/015*', 'xnu/patches/016*', 'xnu/patches/017*', 'xnu/patches/0180*', 'xnu/patches/0181*', 'xnu/patches/0182*', 'xnu/patches/0183*', 'xnu/patches/0184*', 'xnu/patches/0185*', 'xnu/patches/0186*') }}
+
       - name: Fetch build script
+        if: steps.xnu-cache.outputs.cache-hit != 'true'
         run: |
           git init -q dxb
           git -C dxb fetch -q --depth 1 "$DXB_REPO" "$DXB_SHA"
@@ -63,10 +76,12 @@ jobs:
 
       - name: Deps
         run: |
-          brew install jq gum bash cmake ninja
-          # build.sh only checks that xcodes exists (Xcode is preinstalled); no bottle on macOS 14
-          printf '#!/bin/sh\nexit 0\n' | sudo tee /usr/local/bin/xcodes >/dev/null
-          sudo chmod +x /usr/local/bin/xcodes
+          if [ "${{ steps.xnu-cache.outputs.cache-hit }}" != "true" ]; then
+            brew install jq gum bash cmake ninja
+            # build.sh only checks that xcodes exists (Xcode is preinstalled); no bottle on macOS 14
+            printf '#!/bin/sh\nexit 0\n' | sudo tee /usr/local/bin/xcodes >/dev/null
+            sudo chmod +x /usr/local/bin/xcodes
+          fi
           sw_vers
           ls -d /Applications/Xcode*.app
           XC=$(ls -d /Applications/Xcode_*.app | sort -V | head -1)
@@ -76,11 +91,55 @@ jobs:
           xcrun --find iig
 
       - name: Build
+        if: steps.xnu-cache.outputs.cache-hit != 'true'
         working-directory: dxb
         env:
           # keep going after errors so one run reports every compile failure
           MAKEFLAGS: ${{ inputs.keep_going == 'false' && '' || '-k' }}
-        run: bash build.sh
+        run: |
+          bash build.sh
+          mkdir -p .base-0186/bsd/dev
+          cp xnu/bsd/dev/sailfish_wlan.c xnu/bsd/dev/sweet_keys.c .base-0186/bsd/dev/
+          patch -d .base-0186 -R -p1 --fuzz=0 < ../xnu/patches/0187-*.patch
+          KDK_SRC=$(ls -d /Library/Developer/KDKs/KDK_*.kdk | sort -V | head -1)
+          rm -rf kdk-cache
+          cp -R "$KDK_SRC" kdk-cache
+
+      - name: Incremental Build
+        if: steps.xnu-cache.outputs.cache-hit == 'true'
+        env:
+          MAKEFLAGS: ${{ inputs.keep_going == 'false' && '' || '-k' }}
+        run: |
+          cp dxb/.base-0186/bsd/dev/sailfish_wlan.c dxb/.base-0186/bsd/dev/sweet_keys.c dxb/xnu/bsd/dev/
+          for p in xnu/patches/018[7-9]-*.patch xnu/patches/019*-*.patch; do
+            [ -f "$p" ] && patch -d dxb/xnu -p1 --fuzz=0 < "$p"
+          done
+          rm -rf dxb/build/xnu.obj/kernel.* dxb/fakeroot/System/Library/Kernels/kernel.*
+          XNU_TAG=$(git -C dxb/xnu describe --tags --exact-match 2>/dev/null || git -C dxb/xnu describe --tags --always)
+          export KERNEL_BUILD_DATE=$(TZ=UTC git -C dxb/xnu log -1 --format=%cd --date=format-local:'%a %b %e %T %Z %Y')
+          export KERNEL_BUILD_OBJROOT="$XNU_TAG"
+          MEM=$(sysctl -n hw.memsize)
+          PCPU=$(sysctl -n hw.physicalcpu)
+          LCPU=$(sysctl -n hw.logicalcpu)
+          make -C dxb/xnu install -j8 VERBOSE=YES \
+            "CTFCONVERT=$GITHUB_WORKSPACE/dxb/fakeroot/usr/local/bin/ctfconvert" \
+            "CTFMERGE=$GITHUB_WORKSPACE/dxb/fakeroot/usr/local/bin/ctfmerge" \
+            "CTFDUMP=$GITHUB_WORKSPACE/dxb/fakeroot/usr/local/bin/ctfdump" \
+            SDKROOT=macosx \
+            TARGET_CONFIGS="$KERNEL_CONFIG ARM64 $MACHINE_CONFIG" \
+            CONCISE=0 LOGCOLORS=y BUILD_WERROR=0 BUILD_LTO=0 \
+            SRCROOT="$GITHUB_WORKSPACE/dxb/xnu" \
+            OBJROOT="$GITHUB_WORKSPACE/dxb/build/xnu.obj" \
+            SYMROOT="$GITHUB_WORKSPACE/dxb/build/xnu.sym" \
+            DSTROOT="$GITHUB_WORKSPACE/dxb/fakeroot" \
+            FAKEROOT_DIR="$GITHUB_WORKSPACE/dxb/fakeroot" \
+            KDKROOT="$GITHUB_WORKSPACE/dxb/kdk-cache" \
+            TIGHTBEAMC=tightbeamc-not-supported \
+            RC_DARWIN_KERNEL_VERSION=22.6.0 \
+            MEMORY_SIZE="$MEM" \
+            SYSCTL_HW_PHYSICALCPU="$PCPU" \
+            SYSCTL_HW_LOGICALCPU="$LCPU" \
+            KERNEL_BUILDS_IN_PARALLEL=1
 
       - name: Package build tree for local compiles
         if: always()
