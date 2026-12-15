@@ -1,0 +1,34 @@
+name: wallpapers
+
+on:
+  workflow_dispatch:
+
+jobs:
+  convert:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Extract OS.dmg and convert stock HEIC wallpapers to PNG
+        run: |
+          set -euo pipefail
+          IPSW='https://updates.cdn-apple.com/2025FallFCS/fullrestores/122-77002/0281BFC6-38ED-485A-A8BE-8871861174B1/iPhone_4.7_P3_16.7.16_20H392_Restore.ipsw'
+          python3 tools/remotezip.py "$IPSW" 087-86684-044.dmg /tmp
+          mkdir -p /tmp/os /tmp/wp/Library/Wallpaper
+          hdiutil attach -nobrowse -readonly -mountpoint /tmp/os /tmp/087-86684-044.dmg
+          trap 'hdiutil detach -quiet /tmp/os || hdiutil detach -force -quiet /tmp/os || true' EXIT
+          ditto --nopreserveHFSCompression /tmp/os/Library/Wallpaper/Collections /tmp/wp/Library/Wallpaper/Collections
+          bash tools/wallpaper-heic2png.sh /tmp/wp
+          mkdir -p out
+          (
+            cd /tmp/wp
+            find Library/Wallpaper/Collections \( -name '*.png' -o -name 'main.caml' \) -print0 \
+              | tar --null -T - -czvf "$GITHUB_WORKSPACE/out/wallpapers-png.tar.gz"
+          )
+          ls -lh out/wallpapers-png.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wallpapers-png
+          path: out/wallpapers-png.tar.gz
