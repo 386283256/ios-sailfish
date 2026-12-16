@@ -276,7 +276,7 @@
  	bool have_ptk = false, done = false;
  	if (wl_use_pmk) {
  		memcpy(pmk, wl_pmk_given, sizeof(pmk));
-@@ -2652,10 +2768,45 @@
+@@ -2652,10 +2768,27 @@
  			memcpy(r + EK_REPLAY, e + EK_REPLAY, 8);
  			wl_hmac_sha1(ptk, 16, r, rl, NULL, 0, mic);
  			memcpy(r + EK_MIC, mic, 16);
@@ -299,34 +299,16 @@
 +			wl_put_mac(&auth_p[1], wl_bss.bssid);
 +			bool aok = k0 && wl_wmi_simple(WMI_PEER_SET_PARAM_CMDID, TAG_PEER_SET_PARAM, auth_p, 5);
 +			bool ev6005 = aok && wl_wmi_event(0x6005u, 500);
-+			uint32_t vp_nw[3] = { 0, 0x30u, 1u };
-+			uint32_t vp_du[3] = { 0, 0x2fu, 0u };
-+			uint32_t vp_dk[3] = { 0, 0x21u, 0u };
-+			(void)wl_wmi_simple(0x5008u, 0x5fu, vp_nw, 3);
-+			(void)wl_wmi_simple(0x5008u, 0x5fu, vp_du, 3);
-+			(void)wl_wmi_simple(0x5008u, 0x5fu, vp_dk, 3);
-+			wl_msleep(30);
-+			uint32_t r_nw = wl_probe_one(bcast, 0), r_nwu = wl_probe_one(wl_bss.bssid, 0);
-+			uint32_t vp_eth[3] = { 0, 0x30u, 2u };
-+			(void)wl_wmi_simple(0x5008u, 0x5fu, vp_eth, 3);
-+			wl_msleep(20);
-+			uint32_t r_eth = wl_probe_one(bcast, 7), r_ethu = wl_probe_one(wl_bss.bssid, 7);
-+			if ((r_nw & 7u) == 0 || (r_nwu & 7u) == 0) {
-+				(void)wl_wmi_simple(0x5008u, 0x5fu, vp_nw, 3);
-+				wl_tx_mode = 0;
-+			} else if ((r_eth & 7u) == 0 || (r_ethu & 7u) == 0) {
-+				wl_tx_mode = 7;
-+			} else {
-+				(void)wl_wmi_simple(0x5008u, 0x5fu, vp_nw, 3);
-+				wl_tx_mode = 0;
-+			}
 +			done = k0 && wl_install_key(gtk_id, 1, gtk, rsc);
-+			printf("SAILFISH WLAN: encap probe ev6005=%d nw=%#x nwu=%#x eth=%#x ethu=%#x -> mode %u\n",
-+			    ev6005, r_nw, r_nwu, r_eth, r_ethu, wl_tx_mode);
++			wl_msleep(30);
++			uint32_t r_a = wl_probe_one(bcast, 0), r_b = wl_probe_one(bcast, 1), r_f = wl_probe_one(bcast, 5);
++			wl_tx_mode = ((r_b & 7u) == 0 && (r_a & 7u) != 0) ? 1 : 0;
++			printf("SAILFISH WLAN: no4way probe ev6005=%d a=%#x b=%#x f=%#x -> mode %u\n",
++			    ev6005, r_a, r_b, r_f, wl_tx_mode);
  			if (!done) {
  				break;
  			}
-@@ -2678,7 +2829,7 @@
+@@ -2678,7 +2811,7 @@
  wl_rekey(void)
  {
  	static uint8_t e[512], r[EK_DATA], kd[256];
@@ -335,7 +317,7 @@
  	uint32_t n = wl_eapol_len;
  	memcpy(e, wl_eapol, n);
  	wl_eapol_len = 0;
-@@ -2739,6 +2890,11 @@
+@@ -2739,6 +2872,11 @@
  void
  sailfish_wlan_output(mbuf_t m)
  {
@@ -347,7 +329,7 @@
  	lck_mtx_lock(wl_ifq_lock);
  	if (wl_ifq_count == WL_IFQ || !wl_net_up) {
  		lck_mtx_unlock(wl_ifq_lock);
-@@ -3266,10 +3422,12 @@
+@@ -3266,10 +3404,12 @@
  		}
  		if (wl_ms() >= next) {                  /* status every 10 s */
  			next += 10000;
@@ -362,7 +344,16 @@
  		}
  		mbuf_t m = NULL;
  		lck_mtx_lock(wl_ifq_lock);
-@@ -3610,13 +3768,8 @@
+@@ -3494,7 +3634,7 @@
+ 	wl_put_mac(w, wl_bss.bssid);
+ 	w[3] = 1;                                       /* new assoc */
+ 	w[4] = aid;
+-	w[5] = 0x1u | 0x4u;                             /* AUTH, NEED_PTK_4_WAY */
++	w[5] = 0x1u;                                    /* AUTH only (no NEED_PTK_4_WAY filter) */
+ 	w[6] = wl_bss.cap;
+ 	w[7] = 10;
+ 	w[12] = 1;                                      /* nss */
+@@ -3610,13 +3750,8 @@
  			wl_bss.ch = n->ch;
  			wl_bss.snr = n->snr;
  			wl_bss.cap = n->cap;
