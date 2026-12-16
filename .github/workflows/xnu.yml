@@ -121,6 +121,9 @@ jobs:
           MEM=$(sysctl -n hw.memsize)
           PCPU=$(sysctl -n hw.physicalcpu)
           LCPU=$(sysctl -n hw.logicalcpu)
+          sudo mkdir -p /Library/Developer/KDKs
+          sudo rm -rf /Library/Developer/KDKs/KDK_13.5_22G74.kdk
+          sudo ln -s "$GITHUB_WORKSPACE/dxb/kdk-cache" /Library/Developer/KDKs/KDK_13.5_22G74.kdk
           make -C dxb/xnu install -j8 VERBOSE=YES \
             "CTFCONVERT=$GITHUB_WORKSPACE/dxb/fakeroot/usr/local/bin/ctfconvert" \
             "CTFMERGE=$GITHUB_WORKSPACE/dxb/fakeroot/usr/local/bin/ctfmerge" \
@@ -133,7 +136,7 @@ jobs:
             SYMROOT="$GITHUB_WORKSPACE/dxb/build/xnu.sym" \
             DSTROOT="$GITHUB_WORKSPACE/dxb/fakeroot" \
             FAKEROOT_DIR="$GITHUB_WORKSPACE/dxb/fakeroot" \
-            KDKROOT="$GITHUB_WORKSPACE/dxb/kdk-cache" \
+            KDKROOT="/Library/Developer/KDKs/KDK_13.5_22G74.kdk" \
             TIGHTBEAMC=tightbeamc-not-supported \
             RC_DARWIN_KERNEL_VERSION=22.6.0 \
             MEMORY_SIZE="$MEM" \
