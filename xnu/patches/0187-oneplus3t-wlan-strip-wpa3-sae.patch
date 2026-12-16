@@ -138,40 +138,41 @@
  				}
  			}
  			/* Our network: prefer 2.4 GHz (no passive/DFS rules), then the stronger signal. */
-@@ -2431,17 +2503,19 @@
+@@ -2431,17 +2503,20 @@
  		}
  		(void)wl_htc_poll(1);
  	}
 -	uint16_t flags1 = (uint16_t)((mgmt ? 17u : 16u) << 6 | 1u << 11), id = ++wl_tx_id;
-+	uint16_t flags1 = (uint16_t)((mgmt ? 17u : 16u) << 6 | ((mgmt || (wl_net_up && wl_tx_mode == 0) || (wl_tx_probing && wl_tx_mode == 0)) ? (1u << 11) : 0u)), id = ++wl_tx_id;
++	uint16_t flags1 = (uint16_t)((mgmt ? 17u : 16u) << 6 | ((mgmt || (data_enc && (wl_tx_mode == 0 || wl_tx_mode == 3 || wl_tx_mode == 4))) ? (1u << 11) : 0u)), id = ++wl_tx_id;
  	uint32_t slot = id % WL_TXSLOTS, fo = D_TXF + 2048 * slot, lo = D_TXFRAG + 16 * slot;
  	uint8_t *f = (uint8_t *)(wl_dma + fo), *p = wl_htc_tx_payload(&ce4);
  	volatile uint32_t *frag = (volatile uint32_t *)(wl_dma + lo);
 -	uint32_t pre = ((len < 50 ? len : 50) + 3) & ~3u, pa = WL_DMA_PA + (mgmt ? fo : lo);
 +	bool data_enc = !mgmt && (wl_net_up || wl_tx_probing);
 +	bool eapol_pre = !mgmt && !data_enc;
-+	uint32_t pre = ((eapol_pre || (data_enc && wl_tx_mode != 0)) && len >= 32u) ? 32u : (((len < 50 ? len : 50) + 3) & ~3u), pa = WL_DMA_PA + (mgmt ? fo : lo);
++	bool no_postpone = eapol_pre || (data_enc && (wl_tx_mode == 1 || wl_tx_mode == 2 || wl_tx_mode == 5));
++	uint32_t pre = (no_postpone && len >= 32u) ? 32u : (((len < 50 ? len : 50) + 3) & ~3u), pa = WL_DMA_PA + (mgmt ? fo : lo);
  	memcpy(f, fr, len);
  	frag[0] = WL_DMA_PA + fo;
  	frag[1] = len;
  	frag[2] = frag[3] = 0;
  	p[0] = 1;                                       /* TX_FRM */
 -	p[1] = (uint8_t)(1u | (mgmt ? 3u : 1u) << 5);   /* MAC header present, type MGMT / NATIVE_WIFI */
-+	p[1] = (uint8_t)(1u | (mgmt ? 3u : 1u) << 5 | (eapol_pre ? 0x0eu : (data_enc && wl_tx_mode != 0 ? 0x0au : 0u)));   /* MAC header present, type MGMT / NATIVE_WIFI */
++	p[1] = (uint8_t)(1u | (mgmt ? 3u : 1u) << 5 | ((eapol_pre || (data_enc && wl_tx_mode == 5)) ? 0x0eu : (data_enc && (wl_tx_mode == 1 || wl_tx_mode == 2) ? 0x0au : 0u)));   /* MAC header present, type MGMT / NATIVE_WIFI */
  	p[2] = flags1 & 0xff;                           /* vdev 0, ext tid, POSTPONED */
  	p[3] = flags1 >> 8;
  	p[4] = len & 0xff;
-@@ -2486,7 +2560,8 @@
+@@ -2486,7 +2561,8 @@
  wl_data_tx(const uint8_t *da, uint16_t type, const uint8_t *body, uint32_t len)
  {
  	static uint8_t f[2048];
 -	uint32_t n = wl_hdr(f, 0x08, 0x01, da);
-+	uint8_t fc1 = ((wl_net_up || wl_tx_probing) && wl_tx_mode == 2) ? 0x41u : 0x01u;
++	uint8_t fc1 = ((wl_net_up || wl_tx_probing) && (wl_tx_mode == 2 || wl_tx_mode == 3)) ? 0x41u : 0x01u;
 +	uint32_t n = wl_hdr(f, 0x08, fc1, da);
  	const uint8_t snap[8] = { 0xaa, 0xaa, 3, 0, 0, 0, (uint8_t)(type >> 8), (uint8_t)type };
  	if (n + 8 + len > sizeof(f)) {
  		return false;
-@@ -2507,19 +2582,32 @@
+@@ -2507,19 +2583,32 @@
  static bool
  wl_install_key(uint32_t idx, uint32_t flags, const uint8_t *key, const uint8_t *rsc)
  {
@@ -209,7 +210,7 @@
  		return false;
  	}
  	bool ok = wl_wmi_event(WMI_INSTALL_KEY_DONE_EVTID, 1000);
-@@ -2551,7 +2639,7 @@
+@@ -2551,7 +2640,7 @@
  	uint32_t caps = o + 2 <= end ? (o[0] | o[1] << 8) : 0;
  	printf("SAILFISH WLAN: AP RSN: group cipher %u, pairwise CCMP %s, AKM PSK %s, caps %#x\n", r[7], ccmp ? "yes" : "NO",
  	    psk ? "yes" : "NO", caps);
@@ -218,7 +219,7 @@
  }
  
  /* The PTK (KCK, KEK, TK) and the AP's last replay counter, for group rekeys. */
-@@ -2559,12 +2647,13 @@
+@@ -2559,12 +2648,13 @@
  
  /* GTK KDE in unwrapped key data kd (len bytes): key and id; false if absent. */
  static bool
@@ -235,7 +236,7 @@
  			return true;
  		}
  	}
-@@ -2576,7 +2665,7 @@
+@@ -2576,7 +2666,7 @@
  wl_4way(void)
  {
  	static uint8_t e[512], r[EK_DATA + sizeof(wl_rsn)], kd[256];
@@ -244,7 +245,7 @@
  	bool have_ptk = false, done = false;
  	if (wl_use_pmk) {
  		memcpy(pmk, wl_pmk_given, sizeof(pmk));
-@@ -2652,9 +2741,14 @@
+@@ -2652,9 +2742,14 @@
  			memcpy(r + EK_REPLAY, e + EK_REPLAY, 8);
  			wl_hmac_sha1(ptk, 16, r, rl, NULL, 0, mic);
  			memcpy(r + EK_MIC, mic, 16);
@@ -262,7 +263,7 @@
  			done = gtk_ok && wl_install_key(0, 0, ptk + 32, NULL) && wl_install_key(gtk_id, 1, gtk, rsc);
  			if (!done) {
  				break;
-@@ -2678,7 +2772,7 @@
+@@ -2678,7 +2773,7 @@
  wl_rekey(void)
  {
  	static uint8_t e[512], r[EK_DATA], kd[256];
@@ -271,7 +272,7 @@
  	uint32_t n = wl_eapol_len;
  	memcpy(e, wl_eapol, n);
  	wl_eapol_len = 0;
-@@ -2739,6 +2833,11 @@
+@@ -2739,6 +2834,11 @@
  void
  sailfish_wlan_output(mbuf_t m)
  {
@@ -283,7 +284,7 @@
  	lck_mtx_lock(wl_ifq_lock);
  	if (wl_ifq_count == WL_IFQ || !wl_net_up) {
  		lck_mtx_unlock(wl_ifq_lock);
-@@ -3266,10 +3365,12 @@
+@@ -3266,10 +3366,12 @@
  		}
  		if (wl_ms() >= next) {                  /* status every 10 s */
  			next += 10000;
@@ -298,7 +299,7 @@
  		}
  		mbuf_t m = NULL;
  		lck_mtx_lock(wl_ifq_lock);
-@@ -3524,6 +3625,29 @@
+@@ -3524,6 +3626,32 @@
  		return false;
  	}
  	printf("SAILFISH WLAN: CONNECTED to \"%s\" (WPA2-PSK, CCMP)\n", wl_ssid);
@@ -306,16 +307,18 @@
 +		static const uint8_t bcast[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
 +		uint8_t arp[28] = { 0, 1, 8, 0, 6, 4, 0, 1 };
 +		memcpy(arp + 8, wl_mac, 6);
-+		int ok[3] = { 0, 0, 0 };
-+		uint32_t st[3] = { 99, 99, 99 };
++		bool ev6005 = wl_wmi_event(0x6005u, 500);
++		wl_msleep(50);
++		int ok[6] = { 0, 0, 0, 0, 0, 0 };
++		uint32_t st[6] = { 99, 99, 99, 99, 99, 99 };
 +		uint8_t chosen = 0;
 +		wl_tx_probing = true;
-+		for (uint8_t m = 0; m < 3; m++) {
++		for (uint8_t m = 0; m < 6; m++) {
 +			wl_tx_mode = m;
-+			ok[m] = wl_data_tx(bcast, 0x0806, arp, sizeof(arp)) && wl_tx_wait(200);
++			ok[m] = wl_data_tx(m == 4 ? wl_bss.bssid : bcast, 0x0806, arp, sizeof(arp)) && wl_tx_wait(200);
 +			st[m] = ok[m] ? wl_txc_status : 99;
 +		}
-+		for (uint8_t m = 0; m < 3; m++) {
++		for (uint8_t m = 0; m < 4; m++) {
 +			if (ok[m] && st[m] == 0) {
 +				chosen = m;
 +				break;
@@ -323,12 +326,13 @@
 +		}
 +		wl_tx_mode = chosen;
 +		wl_tx_probing = false;
-+		printf("SAILFISH WLAN: tx probe A=%d/%u B=%d/%u C=%d/%u -> mode %u\n", ok[0], st[0], ok[1], st[1], ok[2], st[2], wl_tx_mode);
++		printf("SAILFISH WLAN: tx probe (ev6005=%d) A=%d/%u B=%d/%u C=%d/%u D=%d/%u E=%d/%u F=%d/%u -> mode %u\n",
++		    ev6005, ok[0], st[0], ok[1], st[1], ok[2], st[2], ok[3], st[3], ok[4], st[4], ok[5], st[5], wl_tx_mode);
 +	}
  	return true;
  }
  
-@@ -3610,13 +3734,8 @@
+@@ -3610,13 +3738,8 @@
  			wl_bss.ch = n->ch;
  			wl_bss.snr = n->snr;
  			wl_bss.cap = n->cap;
