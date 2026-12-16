@@ -39,7 +39,7 @@ jobs:
     # is the closest Apple Silicon image left. It carries Xcode 16.x/26.x only,
     # so the iig IORPC ABI difference (kernelContent, see the build.sh comment)
     # has to be dealt with if this build fails in the IOKit RPC headers.
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -54,7 +54,7 @@ jobs:
             dxb/xnu
             dxb/.base-0186
             dxb/kdk-cache
-          key: xnu-inc-v1-${{ inputs.macos_version || '13.5' }}-${{ inputs.kernel_config || 'DEVELOPMENT' }}-${{ inputs.machine_config || 'SWEET' }}-${{ hashFiles('xnu/patches/00*', 'xnu/patches/010*', 'xnu/patches/011*', 'xnu/patches/012*', 'xnu/patches/013*', 'xnu/patches/014*', 'xnu/patches/015*', 'xnu/patches/016*', 'xnu/patches/017*', 'xnu/patches/0180*', 'xnu/patches/0181*', 'xnu/patches/0182*', 'xnu/patches/0183*', 'xnu/patches/0184*', 'xnu/patches/0185*', 'xnu/patches/0186*') }}
+          key: xnu-inc-v1-${{ runner.arch }}-${{ inputs.macos_version || '13.5' }}-${{ inputs.kernel_config || 'DEVELOPMENT' }}-${{ inputs.machine_config || 'SWEET' }}-${{ hashFiles('xnu/patches/00*', 'xnu/patches/010*', 'xnu/patches/011*', 'xnu/patches/012*', 'xnu/patches/013*', 'xnu/patches/014*', 'xnu/patches/015*', 'xnu/patches/016*', 'xnu/patches/017*', 'xnu/patches/0180*', 'xnu/patches/0181*', 'xnu/patches/0182*', 'xnu/patches/0183*', 'xnu/patches/0184*', 'xnu/patches/0185*', 'xnu/patches/0186*') }}
 
       - name: Fetch build script
         if: steps.xnu-cache.outputs.cache-hit != 'true'
@@ -79,6 +79,7 @@ jobs:
           if [ "${{ steps.xnu-cache.outputs.cache-hit }}" != "true" ]; then
             brew install jq gum bash cmake ninja
             # build.sh only checks that xcodes exists (Xcode is preinstalled); no bottle on macOS 14
+            sudo mkdir -p /usr/local/bin
             printf '#!/bin/sh\nexit 0\n' | sudo tee /usr/local/bin/xcodes >/dev/null
             sudo chmod +x /usr/local/bin/xcodes
           fi
