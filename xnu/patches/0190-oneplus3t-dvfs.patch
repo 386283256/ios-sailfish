@@ -1,0 +1,154 @@
+diff -ruN orig/bsd/dev/sweet_gpu.c mod/bsd/dev/sweet_gpu.c
+--- orig/bsd/dev/sweet_gpu.c	2026-12-17 20:48:58.596387800 +0800
++++ mod/bsd/dev/sweet_gpu.c	2026-12-17 20:49:41.251504800 +0800
+@@ -1750,6 +1750,22 @@
+ 	return gfx_clock(mhz == 600 ? 1 : 2);
+ }
+ 
++void
++sweet_gpu_set_idle(bool idle)
++{
++	static int cur_idle = -1;
++	int target = idle ? 1 : 0;
++	if (!mmcc || g_max_mhz < 300 || cur_idle == target) {
++		return;
++	}
++	uint32_t active_field = (g_max_mhz == 600) ? 1u : (g_max_mhz == 400 ? 2u : 3u);
++	lck_mtx_lock(&sweet_gpu_vm_lock);
++	if (gfx_clock(idle ? 5u : active_field)) {
++		cur_idle = target;
++	}
++	lck_mtx_unlock(&sweet_gpu_vm_lock);
++}
++
+ 
+ /* Full-screen (750x1334, pitch 3072) source-over quads: average us of 5. */
+ static uint64_t
+diff -ruN orig/bsd/dev/sweet_perf.c mod/bsd/dev/sweet_perf.c
+--- orig/bsd/dev/sweet_perf.c	2026-12-17 20:48:57.920434100 +0800
++++ mod/bsd/dev/sweet_perf.c	2026-12-17 20:49:41.252505800 +0800
+@@ -216,6 +216,52 @@
+ 	return true;
+ }
+ 
++static vm_offset_t dvfs_apc0, dvfs_apc1;
++
++static void
++dvfs_set_mhz(const struct clk_pll *p, vm_offset_t apc, uint32_t mhz, bool is_pwr)
++{
++	if (!apc) {
++		return;
++	}
++	uint32_t mux = clk_rd(apc, CLK_MUX);
++	if (is_pwr) {
++		clk_wr(apc, CLK_MUX, (mux & ~0xfu) | (3u << 2));
++	} else {
++		clk_wr(apc, CLK_MUX, mux & ~3u);
++	}
++	delay(5);
++	uint32_t l = (mhz * 10 + 96) / 192;
++	clk_wr(apc, CLK_PLL_MODE, 0);
++	uint32_t user = clk_rd(apc, p->user);
++	user &= ~((3u << 8) | (1u << 12) | (1u << 24));
++	user |= p->postdiv | (1u << 0) | (1u << 3);
++	clk_wr(apc, p->user, user);
++	clk_wr(apc, p->alpha, 0);
++	clk_wr(apc, p->cfg, 0x200d4828);
++	clk_wr(apc, p->cfghi, 0x006);
++	clk_wr(apc, p->testlo, 0x1c000000);
++	clk_wr(apc, p->testhi, 0x00004000);
++	clk_wr(apc, p->l, l);
++	clk_wr(apc, CLK_PLL_MODE, 0x00118000);
++	delay(50);
++	for (unsigned i = 0; i < 1000 && !(clk_rd(apc, CLK_PLL_MODE) & (1u << 31)); i++) {
++		delay(1);
++	}
++	if (clk_rd(apc, CLK_PLL_MODE) & (1u << 31)) {
++		clk_wr(apc, CLK_MUX, (mux & ~3u) | 1u);
++		delay(5);
++	}
++}
++
++static void
++perf_wait_ms(unsigned ms)
++{
++	uint64_t deadline;
++	clock_interval_to_deadline(ms, NSEC_PER_MSEC, &deadline);
++	thread_sleep_deadline(NULL, deadline, THREAD_UNINT);
++}
++
+ /* CPU 0/1 from their PLL at mhz: lf mux to the GPLL0 aux clock while it is reprogrammed. */
+ static void
+ perf_pwr_start(vm_offset_t apc0, uint32_t mhz)
+@@ -248,6 +294,8 @@
+ perf_clocks(void)
+ {
+ 	vm_offset_t apc0 = ml_io_map(CLK_APC0_PA, 0x1000), apc1 = ml_io_map(CLK_APC1_PA, 0x1000);
++	dvfs_apc0 = apc0;
++	dvfs_apc1 = apc1;
+ 	vm_offset_t cbf = ml_io_map(CLK_CBF_PA, 0x1000), cbfpll = ml_io_map(CLK_CBF_PLL_PA, 0x1000);
+ 	if (!apc0 || !apc1 || !cbf || !cbfpll) {
+ 		printf("SWEET CLK: MMIO mapping failed\n");
+@@ -514,6 +562,7 @@
+ 
+ extern bool sweet_rpm_clk(uint32_t type, uint32_t id, uint32_t khz);
+ extern bool sweet_rpm_clk_scaling(void);
++extern void sweet_gpu_set_idle(bool idle);
+ 
+ static void
+ perf_thread(void *arg, wait_result_t result)
+@@ -543,6 +592,11 @@
+ 	thread_bind(NULL);
+ 	top_gen = 1;
+ 	perf_top(0);
++	int dvfs = 1;
++	(void)PE_parse_boot_argn("sweetdvfs", &dvfs, sizeof(dvfs));
++	bool dvfs_idle = false;
++	uint32_t dvfs_idle_ticks = 0, dvfs_moves = sweet_touch_moves, dvfs_logs = 0;
++	uint64_t dvfs_swaps = sweet_fb_stat_swaps;
+ 	uint64_t swaps = 0, presents = 0, pabs = 0, t = mach_absolute_time(), gap[4] = {0};
+ 	uint32_t moves = 0;
+ 	for (;;) {
+@@ -575,7 +629,41 @@
+ 		presents = sweet_fb_stat_presents;
+ 		pabs = sweet_fb_stat_present_abs;
+ 		t = now;
+-		perf_wait(10);
++		for (int w = 0; w < 20; w++) {
++			perf_wait_ms(500);
++			if (!dvfs) {
++				continue;
++			}
++			bool active = (sweet_touch_moves != dvfs_moves) || (sweet_fb_stat_swaps != dvfs_swaps);
++			dvfs_moves = sweet_touch_moves;
++			dvfs_swaps = sweet_fb_stat_swaps;
++			if (active) {
++				dvfs_idle_ticks = 0;
++				if (dvfs_idle) {
++					dvfs_set_mhz(&clk_pwr, dvfs_apc0, 1228, true);
++					dvfs_set_mhz(&clk_perf, dvfs_apc1, 1363, false);
++					if (ddr > 0) {
++						(void)sweet_rpm_clk(0x326b6c63u, 0, (uint32_t)ddr * 1000u);
++					}
++					sweet_gpu_set_idle(false);
++					dvfs_idle = false;
++					if (dvfs_logs++ < 10) {
++						printf("SWEET DVFS: -> active (1228/1363 MHz, GPU 400)\n");
++					}
++				}
++			} else if (!dvfs_idle && ++dvfs_idle_ticks >= 6) {
++				sweet_gpu_set_idle(true);
++				if (ddr > 0) {
++					(void)sweet_rpm_clk(0x326b6c63u, 0, 508000u);
++				}
++				dvfs_set_mhz(&clk_perf, dvfs_apc1, 556, false);
++				dvfs_set_mhz(&clk_pwr, dvfs_apc0, 614, true);
++				dvfs_idle = true;
++				if (dvfs_logs++ < 10) {
++					printf("SWEET DVFS: -> idle (614/556 MHz, DDR 1016, GPU 200)\n");
++				}
++			}
++		}
+ 	}
+ }
+ 

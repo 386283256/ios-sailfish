@@ -1,6 +1,6 @@
 diff -ruN orig/bsd/dev/sailfish_wlan.c mod/bsd/dev/sailfish_wlan.c
 --- orig/bsd/dev/sailfish_wlan.c	2026-12-15 22:22:58.505067000 +0800
-+++ mod/bsd/dev/sailfish_wlan.c	2026-12-17 20:30:28.563023000 +0800
++++ mod/bsd/dev/sailfish_wlan.c	2026-12-17 20:48:56.832684800 +0800
 @@ -1453,7 +1453,9 @@
  static uint32_t wl_htt_types;                   /* HTT T2H message types seen (logged once each) */
  static int32_t wl_txc_id = -1;                  /* last HTT tx completion: msdu id, status */
@@ -344,6 +344,17 @@ diff -ruN orig/bsd/dev/sailfish_wlan.c mod/bsd/dev/sailfish_wlan.c
  	lck_mtx_lock(wl_ifq_lock);
  	if (wl_ifq_count == WL_IFQ || !wl_net_up) {
  		lck_mtx_unlock(wl_ifq_lock);
+@@ -2849,8 +2991,8 @@
+ 		switch (type) {
+ 		case A80211_SCAN_REQ:
+ 		case A80211_SCAN_REQ_MULTI:
+-			err = wl_ready && wl_power ? 0 : EBUSY; /* EBUSY: the framework tries again */
+-			wl_scan_req = !err;             /* wl_run scans, then posts SCAN_DONE */
++			err = wl_power ? 0 : EBUSY;
++			wl_scan_req = wl_power;         /* queued if !wl_ready; wl_run scans & posts SCAN_DONE */
+ 			wl_kick();
+ 			break;
+ 		case A80211_ASSOCIATE: {                /* {version, mode, auth, ssid len @12, ssid @16, bssid @48, key len @60, cipher @64, key @72} */
 @@ -3266,10 +3408,12 @@
  		}
  		if (wl_ms() >= next) {                  /* status every 10 s */
@@ -408,7 +419,7 @@ diff -ruN orig/bsd/dev/sailfish_wlan.c mod/bsd/dev/sailfish_wlan.c
  					printf("SAILFISH WLAN: stage 4 %s\n", joined ? "done: connected" : "FAILED");
 diff -ruN orig/bsd/dev/sweet_keys.c mod/bsd/dev/sweet_keys.c
 --- orig/bsd/dev/sweet_keys.c	2026-12-15 22:22:58.637714900 +0800
-+++ mod/bsd/dev/sweet_keys.c	2026-12-17 20:30:28.563023000 +0800
++++ mod/bsd/dev/sweet_keys.c	2026-12-17 20:48:56.833686400 +0800
 @@ -215,6 +215,7 @@
  {
  	static const int code[3] = {KEY_POWER, KEY_VOLUP, KEY_HOME};
