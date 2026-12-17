@@ -1,0 +1,42 @@
+diff -ruN orig/iokit/Kernel/arm/SweetBattery.cpp mod/iokit/Kernel/arm/SweetBattery.cpp
+--- orig/iokit/Kernel/arm/SweetBattery.cpp	2026-12-17 19:44:34.149476100 +0800
++++ mod/iokit/Kernel/arm/SweetBattery.cpp	2026-12-17 19:44:34.156475700 +0800
+@@ -28,7 +28,7 @@
+ extern "C" bool sweet_pmic_read(uint16_t ppid, uint8_t addr, uint8_t *out);
+ extern "C" bool sweet_pmic_write(uint16_t ppid, uint8_t addr, uint8_t val);
+ 
+-#define SWEET_BATTERY_MAH       2770    /* Pixel 1 */
++#define SWEET_BATTERY_MAH       3400    /* OnePlus 3T */
+ 
+ class SweetBattery : public IOPMPowerSource {
+ 	OSDeclareDefaultStructors(SweetBattery);
+@@ -182,7 +182,16 @@
+ bool
+ SweetBattery::reg(uint16_t address, uint8_t *value)
+ {
+-	return sweet_pmic_read((uint16_t)(0x200 | (address >> 8)), (uint8_t)address, value);
++	uint16_t ppid = (uint16_t)(0x200 | (address >> 8));
++	for (int attempt = 0; attempt < 3; attempt++) {
++		if (sweet_pmic_read(ppid, (uint8_t)address, value)) {
++			return true;
++		}
++		if (attempt < 2) {
++			IOSleep(1);
++		}
++	}
++	return false;
+ }
+ 
+ /* Masked write; secure registers (0xf0+) get the SEC_ACCESS unlock first. */
+@@ -248,7 +257,10 @@
+ 		IOLog("SWEET BATTERY: PMIC read failed at step %d\n", step);
+ 	}
+ 	if (!valid) {
+-		publish(100, 4200, 0, true, true, false, true, false, false);
++		if (fLastMode == 1) {
++			return;
++		}
++		publish(100, 4200, 0, false, false, false, false, false, false);
+ 		return;
+ 	}
+ 	unsigned percent = soc == 0xff ? 100 : soc == 0 ? 0 :
