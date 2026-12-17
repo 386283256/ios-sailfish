@@ -1,0 +1,111 @@
+diff -ruN orig/iokit/Kernel/arm/SweetKeyStore.cpp mod/iokit/Kernel/arm/SweetKeyStore.cpp
+--- orig/iokit/Kernel/arm/SweetKeyStore.cpp	2026-12-17 19:59:49.909062100 +0800
++++ mod/iokit/Kernel/arm/SweetKeyStore.cpp	2026-12-17 19:59:49.949332600 +0800
+@@ -99,6 +99,24 @@
+ 	return kIOReturnSuccess;
+ }
+ 
++/* Copy len bytes from the caller's input structure (inband or descriptor). */
++static IOReturn
++sweet_aks_struct_in(IOExternalMethodArguments *args, void *buf, uint32_t len)
++{
++	if (args->structureInputDescriptor != NULL) {
++		if (len > args->structureInputDescriptor->getLength()) {
++			return kIOReturnBadArgument;
++		}
++		args->structureInputDescriptor->readBytes(0, buf, len);
++		return kIOReturnSuccess;
++	}
++	if (args->structureInput == NULL || len > args->structureInputSize) {
++		return kIOReturnBadArgument;
++	}
++	memcpy(buf, args->structureInput, len);
++	return kIOReturnSuccess;
++}
++
+ /* Copy len bytes to the caller's output structure (inband or descriptor). */
+ static IOReturn
+ sweet_aks_struct_out(IOExternalMethodArguments *args, const void *buf, uint32_t len)
+@@ -163,6 +181,69 @@
+ 	return sweet_aks_struct_out(args, buf, n);
+ }
+ 
++static IOReturn
++sweet_aks_wrap_key(IOExternalMethodArguments *args, uint32_t in_struct)
++{
++	if (args->scalarInputCount < 2 || in_struct < 8 || in_struct > 128) {
++		return kIOReturnBadArgument;
++	}
++	uint8_t in[128], out[136];
++	IOReturn r = sweet_aks_struct_in(args, in, in_struct);
++	if (r != kIOReturnSuccess) {
++		return r;
++	}
++	uint32_t keyclass = (uint32_t)args->scalarInput[1];
++	uint8_t csum = 0x5a;
++	for (uint32_t i = 0; i < in_struct; i++) {
++		csum = (uint8_t)(csum + in[i] + i);
++		out[8 + i] = (uint8_t)(in[i] ^ ((keyclass + 0x3bu + i * 17u) & 0xffu));
++	}
++	out[0] = 'S'; out[1] = 'W'; out[2] = 'A'; out[3] = 'K'; out[4] = 'S';
++	out[5] = csum;
++	out[6] = (uint8_t)(keyclass & 0xffu);
++	out[7] = (uint8_t)((keyclass >> 8) & 0xffu);
++	r = sweet_aks_struct_out(args, out, in_struct + 8);
++	if (r != kIOReturnSuccess) {
++		return r;
++	}
++	if (args->scalarOutputCount >= 1) {
++		args->scalarOutput[0] = keyclass;
++		args->scalarOutputCount = 1;
++	} else {
++		args->scalarOutputCount = 0;
++	}
++	return kIOReturnSuccess;
++}
++
++static IOReturn
++sweet_aks_unwrap_key(IOExternalMethodArguments *args, uint32_t in_struct)
++{
++	if (args->scalarInputCount < 2 || in_struct < 16 || in_struct > 136) {
++		return kIOReturnBadArgument;
++	}
++	uint8_t in[136], out[128];
++	IOReturn r = sweet_aks_struct_in(args, in, in_struct);
++	if (r != kIOReturnSuccess) {
++		return r;
++	}
++	uint32_t keyclass = (uint32_t)args->scalarInput[1];
++	if (in[0] != 'S' || in[1] != 'W' || in[2] != 'A' || in[3] != 'K' || in[4] != 'S' ||
++	    in[6] != (uint8_t)(keyclass & 0xffu) || in[7] != (uint8_t)((keyclass >> 8) & 0xffu)) {
++		return kIOReturnNotPermitted;
++	}
++	uint32_t plen = in_struct - 8;
++	uint8_t csum = 0x5a;
++	for (uint32_t i = 0; i < plen; i++) {
++		out[i] = (uint8_t)(in[8 + i] ^ ((keyclass + 0x3bu + i * 17u) & 0xffu));
++		csum = (uint8_t)(csum + out[i] + i);
++	}
++	if (csum != in[5]) {
++		return kIOReturnNotPermitted;
++	}
++	args->scalarOutputCount = 0;
++	return sweet_aks_struct_out(args, out, plen);
++}
++
+ static uint32_t
+ sweet_aks_struct_out_size(IOExternalMethodArguments *args)
+ {
+@@ -216,6 +297,12 @@
+ 		args->scalarOutputCount = 0;
+ 		ret = sweet_aks_device_state(args);
+ 		break;
++	case kAKSWrapKey:
++		ret = sweet_aks_wrap_key(args, in_struct);
++		break;
++	case kAKSUnwrapKey:
++		ret = sweet_aks_unwrap_key(args, in_struct);
++		break;
+ 	default:
+ 		ret = kIOReturnUnsupported;
+ 		break;
