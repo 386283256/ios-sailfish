@@ -1,0 +1,363 @@
+--- a/bsd/dev/sweet_touch.c
++++ b/bsd/dev/sweet_touch.c
+@@ -202,15 +202,15 @@
+ }
+ 
+ static bool
+-qup_state(uint32_t state)
++qup_state(vm_offset_t base, uint32_t state)
+ {
+ 	for (unsigned i = 0; i < 100; i++) {
+-		uint32_t s = touch_rd(st.qup, QUP_STATE);
++		uint32_t s = touch_rd(base, QUP_STATE);
+ 		if ((s & QUP_STATE_VALID) && (s & 3u) == state) {
+ 			return true;
+ 		}
+ 		if (s & QUP_STATE_VALID) {
+-			touch_wr(st.qup, QUP_STATE, state);
++			touch_wr(base, QUP_STATE, state);
+ 		}
+ 		delay(1);
+ 	}
+@@ -222,70 +222,72 @@
+  * Returns 0, ENXIO on NACK, EIO on other errors/timeouts.
+  */
+ static int
+-qup_msg(bool rd, uint8_t *buf, unsigned len)
++qup_xfer(vm_offset_t base, unsigned addr, uint32_t clk, bool rd, uint8_t *buf, unsigned len)
+ {
+ 	unsigned tx = rd ? 2u : len + 1u;
+-	uint32_t a8 = (TOUCH_ADDR << 1) | (rd ? 1u : 0u);
+-	if (!qup_state(QUP_STATE_RESET) ||
+-	    !(touch_rd(st.qup, QUP_STATE) & QUP_STATE_MASTER)) {
++	uint32_t a8 = (addr << 1) | (rd ? 1u : 0u);
++	if (!qup_state(base, QUP_STATE_RESET) ||
++	    !(touch_rd(base, QUP_STATE) & QUP_STATE_MASTER)) {
+ 		return EIO;
+ 	}
+-	touch_wr(st.qup, QUP_MX_OUTPUT_CNT, 0);
+-	touch_wr(st.qup, QUP_MX_WRITE_CNT, tx);
++	touch_wr(base, QUP_MX_OUTPUT_CNT, 0);
++	touch_wr(base, QUP_MX_WRITE_CNT, tx);
+ 	if (rd) {
+-		touch_wr(st.qup, QUP_MX_INPUT_CNT, 0);
+-		touch_wr(st.qup, QUP_MX_READ_CNT, len);
+-	}
+-	touch_wr(st.qup, QUP_CONFIG, QUP_MINI_CORE | QUP_N_VAL | (rd ? 0u : QUP_NO_INPUT));
+-	touch_wr(st.qup, QUP_IO_MODE, QUP_REPACK_EN);
+-	if (!qup_state(QUP_STATE_RUN)) {
++		touch_wr(base, QUP_MX_INPUT_CNT, 0);
++		touch_wr(base, QUP_MX_READ_CNT, len);
++	}
++	touch_wr(base, QUP_CONFIG, QUP_MINI_CORE | QUP_N_VAL | (rd ? 0u : QUP_NO_INPUT));
++	touch_wr(base, QUP_IO_MODE, QUP_REPACK_EN);
++	if (!qup_state(base, QUP_STATE_RUN)) {
+ 		return EIO;
+ 	}
+-	touch_wr(st.qup, QUP_I2C_CLK_CTL, QUP_CLK_400K);
+-	if (!qup_state(QUP_STATE_PAUSE)) {
++	touch_wr(base, QUP_I2C_CLK_CTL, clk);
++	if (!qup_state(base, QUP_STATE_PAUSE)) {
+ 		return EIO;
+ 	}
+ 	if (rd) {
+-		touch_wr(st.qup, QUP_OUT_FIFO, ((QUP_TAG_REC | len) << 16) | QUP_TAG_START | a8);
++		touch_wr(base, QUP_OUT_FIFO, ((QUP_TAG_REC | len) << 16) | QUP_TAG_START | a8);
+ 	} else {
+ 		/* START+addr, then DATA bytes, STOP on the last; two 16-bit tags per word */
+ 		uint32_t w = QUP_TAG_START | a8;
+ 		for (unsigned i = 0; i < len; i++) {
+ 			uint32_t tag = ((i == len - 1) ? QUP_TAG_STOP : QUP_TAG_DATA) | buf[i];
+ 			if ((i & 1u) == 0) {
+-				touch_wr(st.qup, QUP_OUT_FIFO, w | (tag << 16));
++				touch_wr(base, QUP_OUT_FIFO, w | (tag << 16));
+ 				w = 0;
+ 			} else {
+ 				w = tag;
+ 			}
+ 		}
+ 		if (!(len & 1u)) {
+-			touch_wr(st.qup, QUP_OUT_FIFO, w);      /* last tag in the low half */
+-		}
+-	}
+-	if (!qup_state(QUP_STATE_RUN)) {
++			touch_wr(base, QUP_OUT_FIFO, w);      /* last tag in the low half */
++		}
++	}
++	if (!qup_state(base, QUP_STATE_RUN)) {
+ 		return EIO;
+ 	}
+ 	unsigned pos = 0;
+ 	int err = EIO;
+ 	for (unsigned t = 0; t < 20000; t++) {   /* 20 ms; 80 bytes take ~2 ms */
+-		uint32_t bus = touch_rd(st.qup, QUP_I2C_STATUS) & QUP_BUS_ERRORS;
+-		uint32_t qerr = touch_rd(st.qup, QUP_ERROR_FLAGS) & QUP_ERRORS;
+-		uint32_t op = touch_rd(st.qup, QUP_OPERATIONAL);
++		uint32_t bus = touch_rd(base, QUP_I2C_STATUS) & QUP_BUS_ERRORS;
++		uint32_t qerr = touch_rd(base, QUP_ERROR_FLAGS) & QUP_ERRORS;
++		uint32_t op = touch_rd(base, QUP_OPERATIONAL);
+ 		if (bus || qerr) {
+-			st.last_status = bus;
+-			st.last_err = qerr;
+-			touch_wr(st.qup, QUP_ERROR_FLAGS, qerr);
+-			touch_wr(st.qup, QUP_I2C_STATUS, bus);
++			if (addr == TOUCH_ADDR) {
++				st.last_status = bus;
++				st.last_err = qerr;
++			}
++			touch_wr(base, QUP_ERROR_FLAGS, qerr);
++			touch_wr(base, QUP_I2C_STATUS, bus);
+ 			err = (bus & (1u << 3)) ? ENXIO : EIO;  /* I2C_STATUS NACK */
+ 			break;
+ 		}
+ 		if (op & (QUP_OUT_SVC | QUP_IN_SVC)) {
+-			touch_wr(st.qup, QUP_OPERATIONAL, op & (QUP_OUT_SVC | QUP_IN_SVC));
++			touch_wr(base, QUP_OPERATIONAL, op & (QUP_OUT_SVC | QUP_IN_SVC));
+ 		}
+ 		if (rd) {
+-			while (pos < len && (touch_rd(st.qup, QUP_OPERATIONAL) & QUP_IN_NOT_EMPTY)) {
+-				uint32_t v = touch_rd(st.qup, QUP_IN_FIFO);
++			while (pos < len && (touch_rd(base, QUP_OPERATIONAL) & QUP_IN_NOT_EMPTY)) {
++				uint32_t v = touch_rd(base, QUP_IN_FIFO);
+ 				buf[pos++] = (uint8_t)v;
+ 				if (pos < len) {
+ 					buf[pos++] = (uint8_t)(v >> 16);
+@@ -301,11 +303,76 @@
+ 		}
+ 		delay(1);
+ 	}
+-	for (unsigned t = 0; t < 1000 && (touch_rd(st.qup, QUP_I2C_STATUS) & QUP_BUS_ACTIVE); t++) {
++	for (unsigned t = 0; t < 1000 && (touch_rd(base, QUP_I2C_STATUS) & QUP_BUS_ACTIVE); t++) {
+ 		delay(1);
+ 	}
+-	touch_wr(st.qup, QUP_STATE, QUP_STATE_RESET);
++	touch_wr(base, QUP_STATE, QUP_STATE_RESET);
+ 	return err;
++}
++
++
++static int
++qup_msg(bool rd, uint8_t *buf, unsigned len)
++{
++	return qup_xfer(st.qup, TOUCH_ADDR, QUP_CLK_400K, rd, buf, len);
++}
++
++/* OnePlus 3T: BLSP1 QUP6 hosts the bq27541. Never address the Dash
++ * controller, issue gauge control commands or modify charging limits here.
++ * Only called by SweetBattery's serial polling loop. */
++bool sweet_op3_gauge(unsigned *soc, unsigned *mv, int *ma);
++
++static bool
++op3_gauge_word(vm_offset_t base, uint8_t reg, unsigned *value)
++{
++	uint8_t bytes[2];
++	/* OnePlus DT: XO 19.2 MHz, 100 kHz, FS divider 104, high 82. */
++	const uint32_t clk = (82u << 16) | (3u << 8) | 104u;
++	if (qup_xfer(base, 0x55, clk, false, &reg, 1) ||
++	    qup_xfer(base, 0x55, clk, true, bytes, 2)) {
++		return false;
++	}
++	*value = bytes[0] | ((unsigned)bytes[1] << 8);
++	return true;
++}
++
++bool
++sweet_op3_gauge(unsigned *soc, unsigned *mv, int *ma)
++{
++	static vm_offset_t base, vote, gcc, sda, scl;
++	static bool mapped;
++	if (!mapped) {
++		base = ml_io_map(0x0757a000, 0x1000);
++		vote = ml_io_map(TOUCH_GCC_VOTE_PA, 0x1000);
++		gcc = ml_io_map(0x00323000, 0x1000);
++		sda = ml_io_map(TOUCH_TLMM_PA + 27 * 4096, 4096);
++		scl = ml_io_map(TOUCH_TLMM_PA + 28 * 4096, 4096);
++		mapped = true;
++	}
++	if (!base || !vote || !gcc || !sda || !scl) {
++		return false;
++	}
++	touch_wr(vote, 4, touch_rd(vote, 4) | (1u << 17));
++	touch_wr(gcc, 8, touch_rd(gcc, 8) | 1u);
++	for (unsigned i = 0; touch_rd(gcc, 8) & (1u << 31); ++i) {
++		if (i >= 1000) return false;
++		delay(1);
++	}
++	touch_wr(sda, 0, 3u << 2);
++	touch_wr(scl, 0, 3u << 2);
++	touch_wr(base, QUP_SW_RESET, 1);
++	delay(10);
++	if (!qup_state(base, QUP_STATE_RESET)) return false;
++	touch_wr(base, QUP_CONFIG, QUP_MINI_CORE | QUP_N_VAL);
++	touch_wr(base, QUP_I2C_MASTER_GEN, 0);
++	unsigned level, voltage, raw;
++	if (!op3_gauge_word(base, 0x2c, &level) || level > 100 ||
++	    !op3_gauge_word(base, 0x08, &voltage) || voltage < 2500 || voltage > 4600 ||
++	    !op3_gauge_word(base, 0x14, &raw)) return false;
++	*soc = level;
++	*mv = voltage;
++	*ma = (int16_t)raw;
++	return true;
+ }
+ 
+ static int
+@@ -341,7 +408,7 @@
+ {
+ 	touch_wr(st.qup, QUP_SW_RESET, 1);
+ 	delay(10);
+-	if (!qup_state(QUP_STATE_RESET)) {
++	if (!qup_state(st.qup, QUP_STATE_RESET)) {
+ 		printf("SWEET TOUCH: QUP does not reach RESET (state=%#x)\n", touch_rd(st.qup, QUP_STATE));
+ 		return false;
+ 	}
+--- a/iokit/Kernel/arm/SweetBattery.cpp
++++ b/iokit/Kernel/arm/SweetBattery.cpp
+@@ -13,7 +13,7 @@
+  * writes), CMD_IL 0x1340 HC mode, fast-charge current FCC_CFG 0x10f2 =
+  * 2000 mA (Pixel DT). The bootloader leaves USB 500 mA mode. Hardware AICL
+  * still lowers the input limit if the source sags.
+- * Until the PMIC is readable (sweet_keys_init runs later): 100%, AC.
++ * OnePlus 3T: prefer the external BQ27541, hold the last good SOC on errors.
+  * Boot-arg sweetbattery=0: static fallback only.
+  */
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+@@ -25,6 +25,7 @@
+ #include <libkern/c++/OSCollectionIterator.h>
+ #include <pexpert/pexpert.h>
+ /* bsd/dev/sweet_keys.c */
++extern "C" bool sweet_op3_gauge(unsigned *soc, unsigned *mv, int *ma);
+ extern "C" bool sweet_pmic_read(uint16_t ppid, uint8_t addr, uint8_t *out);
+ extern "C" bool sweet_pmic_write(uint16_t ppid, uint8_t addr, uint8_t val);
+ 
+@@ -43,7 +44,8 @@
+ 	bool fTimerAdded, fRunning, fReal;
+ 	int fLastMode;
+ 	uint8_t fLastRegs[6];
+-	bool fWasExternal;
++	bool fWasExternal, fGauge;
++	unsigned fGaugePercent, fGaugeMV;
+ 	unsigned fChargeMA;
+ 	void setupCharger(void);
+ 	static bool secWrite(uint16_t address, uint8_t mask, uint8_t value);
+@@ -90,6 +92,8 @@
+ 		}
+ 	}
+ 	fLastMode = -1;
++	fWasExternal = fGauge = false;
++	fGaugePercent = fGaugeMV = 0;
+ 	fLastRegs[5] = 0xff;
+ 	return true;
+ }
+@@ -145,7 +149,7 @@
+ 	putNumber("Temperature", 2500);
+ 	putBool("SweetBatteryHardwareSampleValid", measured);
+ 	putBool("SweetBatteryCurrentValid", currentValid);
+-	putBool("SweetBatterySOCEstimated", measured);
++	putBool("SweetBatterySOCEstimated", !fGauge);
+ 	putBool("SweetBatteryTemperatureEstimated", true);
+ 	putBool("SweetBatteryFallback", !measured);
+ 	putNumber("SweetBatteryPercent", percent);
+@@ -173,7 +177,7 @@
+ 	int mode = measured ? 1 : 0;
+ 	if (mode != fLastMode) {
+ 		IOLog("SWEET BATTERY: %s, %u%% %umV external=%d charging=%d\n",
+-		    measured ? "PMI8994 fuel gauge" : "static fallback",
++		    fGauge ? "BQ27541" : (measured ? "PMI8994 estimate" : "static fallback"),
+ 		    percent, mv, external, charging);
+ 		fLastMode = mode;
+ 	}
+@@ -238,40 +242,47 @@
+ void
+ SweetBattery::poll(void)
+ {
+-	uint8_t soc, shadow, usb, input, chgr_rt, chgr;
+-	bool valid = fReal;
+-	/* Linux get_monotonic_soc_raw: the two copies must match. */
+-	for (int i = 0; valid && i < 5; i++) {
+-		valid = reg(0x4009, &soc) && reg(0x400a, &shadow);
+-		if (valid && soc == shadow) {
+-			break;
+-		}
+-		valid = valid && i < 4;
+-	}
+-	int step = !valid ? 1 : !reg(0x1310, &usb) ? 2 : !reg(0x130d, &input) ? 3 :
+-	    !reg(0x1010, &chgr_rt) ? 4 : !reg(0x100e, &chgr) ? 5 : 0;
+-	valid = step == 0;
+-	static int logged;
+-	if (fReal && !valid && logged < 10) {
+-		logged++;
+-		IOLog("SWEET BATTERY: PMIC read failed at step %d\n", step);
+-	}
+-	if (!valid) {
+-		if (fLastMode == 1) {
++	uint8_t soc = 0, shadow = 0, usb = 0, input = 0, chgr_rt = 0, chgr = 0;
++	unsigned percent = 0, mv = 0;
++	int ma = 0;
++	bool sample = fReal && sweet_op3_gauge(&percent, &mv, &ma);
++	if (sample) {
++		if (!fGauge || fGaugePercent != percent) {
++			IOLog("SWEET BATTERY: BQ27541 %u%% %umV %dmA\n", percent, mv, ma);
++		}
++		fGauge = true;
++		fGaugePercent = percent;
++		fGaugeMV = mv;
++	} else if (fGauge) {
++		percent = fGaugePercent;
++		mv = fGaugeMV;
++		ma = 0;
++	} else {
++		bool ok = false;
++		for (int i = 0; fReal && i < 5; i++) {
++			if (reg(0x4009, &soc) && reg(0x400a, &shadow) && soc == shadow) {
++				ok = true;
++				break;
++			}
++		}
++		if (!ok) {
++			if (!fReal && fLastMode < 0)
++				publish(100, 4200, 0, false, false, false, false, false, false);
+ 			return;
+ 		}
+-		publish(100, 4200, 0, false, false, false, false, false, false);
+-		return;
+-	}
+-	unsigned percent = soc == 0xff ? 100 : soc == 0 ? 0 :
+-	    ((unsigned)(soc - 1) * 98 + 126) / 253 + 1;
+-	bool external = (usb & 0x04u) && !(usb & 0x02u) && (input & 0x38u);
++		percent = ((unsigned)soc * 100 + 127) / 255;
++		mv = 3700;
++	}
++	bool supply = reg(0x1310, &usb) && reg(0x130d, &input);
++	bool status = reg(0x1010, &chgr_rt) && reg(0x100e, &chgr);
++	bool external = supply ? ((usb & 0x04u) && !(usb & 0x02u) && (input & 0x38u)) : fWasExternal;
+ 	if (external && !fWasExternal && fChargeMA != 0) {
+ 		setupCharger();
+ 	}
+ 	fWasExternal = external;
+-	bool full = external && (chgr_rt & 0x82u);
+-	bool charging = external && !full && !(chgr & 0x08u) && ((chgr >> 1) & 3u) != 0;
++	bool full = external && percent == 100 && status && (chgr_rt & 0x82u);
++	bool charging = external && !full && (sample ? ma > 0 :
++	    (status && !(chgr & 0x08u) && ((chgr >> 1) & 3u) != 0));
+ 	if (fLastRegs[5] == 0xff) {
+ 		/* Charger setup as left by the bootloader (for the charging work). */
+ 		static const uint16_t cfg[] = {0x1340, 0x13f2, 0x13f4, 0x1307, 0x1309,
+@@ -285,14 +296,13 @@
+ 		}
+ 		IOLog("%s\n", line);
+ 	}
+-	uint8_t regs[6] = {soc, usb, input, chgr_rt, chgr, 0};
++	uint8_t regs[6] = {(uint8_t)percent, usb, input, chgr_rt, chgr, (uint8_t)charging};
+ 	if (memcmp(regs, fLastRegs, sizeof(regs)) != 0) {
+-		IOLog("SWEET BATTERY: soc 0x%02x = %u%% usb rt 0x%02x input 0x%02x chgr rt 0x%02x sts 0x%02x -> external %d charging %d full %d\n",
+-		    soc, percent, usb, input, chgr_rt, chgr, external, charging, full);
++		IOLog("SWEET BATTERY: sample %d = %u%% usb rt 0x%02x input 0x%02x chgr rt 0x%02x sts 0x%02x -> external %d charging %d full %d\n",
++		    sample, percent, usb, input, chgr_rt, chgr, external, charging, full);
+ 		memcpy(fLastRegs, regs, sizeof(regs));
+ 	}
+-	/* The 3.7 V nominal: the real voltage is in FG SRAM. */
+-	publish(percent, 3700, 0, external, external, charging, full, true, false);
++	publish(percent, mv, ma, external, external, charging, full, true, sample);
+ }
+ 
+ void
