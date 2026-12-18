@@ -1,6 +1,6 @@
 diff -ruN orig/bsd/dev/sailfish_wlan.c mod/bsd/dev/sailfish_wlan.c
 --- orig/bsd/dev/sailfish_wlan.c	2026-12-15 22:22:58.505067000 +0800
-+++ mod/bsd/dev/sailfish_wlan.c	2026-12-17 22:43:49.307592000 +0800
++++ mod/bsd/dev/sailfish_wlan.c	2026-12-18 19:58:17.206550500 +0800
 @@ -1453,7 +1453,9 @@
  static uint32_t wl_htt_types;                   /* HTT T2H message types seen (logged once each) */
  static int32_t wl_txc_id = -1;                  /* last HTT tx completion: msdu id, status */
@@ -121,7 +121,45 @@ diff -ruN orig/bsd/dev/sailfish_wlan.c mod/bsd/dev/sailfish_wlan.c
  /* Scan all channels (the first time: channel list and vdev 0 too); wl_nets gets every BSS. */
  static bool
  wl_scan(void)
-@@ -2132,8 +2203,8 @@
+@@ -2118,22 +2189,39 @@
+ 			if (!fr || flen < 36 || (fr[0] != 0x80 && fr[0] != 0x50)) {
+ 				continue;                       /* beacons and probe responses only */
+ 			}
+-			bool dup = false;
+-			for (unsigned i = 0; i < wl_nnets && !dup; i++) {
+-				dup = memcmp(wl_nets[i].bssid, bssid, 6) == 0;
++			for (uint32_t o = 36; o + 2 <= flen && o + 2 + fr[o + 1] <= flen; o += 2 + fr[o + 1]) {
++				if (fr[o] == 3 && fr[o + 1] == 1 && fr[o + 2] >= 1 && fr[o + 2] <= 14) {
++					ch = fr[o + 2];
++					break;
++				}
+ 			}
+-			if (dup || wl_nnets >= WL_NETS) {
+-				continue;
++			int dup_idx = -1;
++			for (unsigned i = 0; i < wl_nnets; i++) {
++				if (memcmp(wl_nets[i].bssid, bssid, 6) == 0) {
++					dup_idx = (int)i;
++					break;
++				}
++			}
++			struct wl_net *net;
++			if (dup_idx >= 0) {
++				if (snr <= wl_nets[dup_idx].snr) {
++					continue;
++				}
++				net = &wl_nets[dup_idx];
++			} else {
++				if (wl_nnets >= WL_NETS) {
++					continue;
++				}
++				net = &wl_nets[wl_nnets++];
++				nseen++;
+ 			}
+-			struct wl_net *net = &wl_nets[wl_nnets++];
+-			nseen++;
+ 			memcpy(net->bssid, bssid, 6);
+ 			net->ch = ch;
  			net->snr = snr;
  			net->bint = fr[32] | fr[33] << 8;
  			net->cap = fr[34] | fr[35] << 8;
@@ -132,7 +170,7 @@ diff -ruN orig/bsd/dev/sailfish_wlan.c mod/bsd/dev/sailfish_wlan.c
  			net->ssid_len = 0;
  			char ssid[33] = "";
  			const uint8_t *rsn = NULL;
-@@ -2147,6 +2218,8 @@
+@@ -2147,6 +2235,8 @@
  					ssid[fr[o + 1]] = 0;
  				} else if (fr[o] == 0x30 && fr[o + 1] + 2u <= sizeof(wl_bss.rsn)) {
  					rsn = &fr[o];
@@ -141,7 +179,7 @@ diff -ruN orig/bsd/dev/sailfish_wlan.c mod/bsd/dev/sailfish_wlan.c
  				}
  			}
  			/* Our network: prefer 2.4 GHz (no passive/DFS rules), then the stronger signal. */
-@@ -2424,24 +2497,28 @@
+@@ -2424,24 +2514,28 @@
  wl_htt_tx(const uint8_t *fr, uint32_t len, bool mgmt)
  {
  	/* A free slot: wait for completions while 31 frames are out (a lost completion times out). */
@@ -176,7 +214,7 @@ diff -ruN orig/bsd/dev/sailfish_wlan.c mod/bsd/dev/sailfish_wlan.c
  	p[2] = flags1 & 0xff;                           /* vdev 0, ext tid, POSTPONED */
  	p[3] = flags1 >> 8;
  	p[4] = len & 0xff;
-@@ -2486,7 +2563,19 @@
+@@ -2486,7 +2580,19 @@
  wl_data_tx(const uint8_t *da, uint16_t type, const uint8_t *body, uint32_t len)
  {
  	static uint8_t f[2048];
@@ -197,7 +235,7 @@ diff -ruN orig/bsd/dev/sailfish_wlan.c mod/bsd/dev/sailfish_wlan.c
  	const uint8_t snap[8] = { 0xaa, 0xaa, 3, 0, 0, 0, (uint8_t)(type >> 8), (uint8_t)type };
  	if (n + 8 + len > sizeof(f)) {
  		return false;
-@@ -2507,19 +2596,32 @@
+@@ -2507,19 +2613,32 @@
  static bool
  wl_install_key(uint32_t idx, uint32_t flags, const uint8_t *key, const uint8_t *rsc)
  {
@@ -235,7 +273,7 @@ diff -ruN orig/bsd/dev/sailfish_wlan.c mod/bsd/dev/sailfish_wlan.c
  		return false;
  	}
  	bool ok = wl_wmi_event(WMI_INSTALL_KEY_DONE_EVTID, 1000);
-@@ -2551,7 +2653,7 @@
+@@ -2551,7 +2670,7 @@
  	uint32_t caps = o + 2 <= end ? (o[0] | o[1] << 8) : 0;
  	printf("SAILFISH WLAN: AP RSN: group cipher %u, pairwise CCMP %s, AKM PSK %s, caps %#x\n", r[7], ccmp ? "yes" : "NO",
  	    psk ? "yes" : "NO", caps);
@@ -244,7 +282,7 @@ diff -ruN orig/bsd/dev/sailfish_wlan.c mod/bsd/dev/sailfish_wlan.c
  }
  
  /* The PTK (KCK, KEK, TK) and the AP's last replay counter, for group rekeys. */
-@@ -2559,12 +2661,13 @@
+@@ -2559,12 +2678,13 @@
  
  /* GTK KDE in unwrapped key data kd (len bytes): key and id; false if absent. */
  static bool
@@ -261,7 +299,7 @@ diff -ruN orig/bsd/dev/sailfish_wlan.c mod/bsd/dev/sailfish_wlan.c
  			return true;
  		}
  	}
-@@ -2572,11 +2675,23 @@
+@@ -2572,11 +2692,23 @@
  }
  
  /* The 4-way handshake: PTK from msg 1, msg 2 back, msg 3 checked, GTK unwrapped, msg 4, keys installed. */
@@ -286,7 +324,7 @@ diff -ruN orig/bsd/dev/sailfish_wlan.c mod/bsd/dev/sailfish_wlan.c
  	bool have_ptk = false, done = false;
  	if (wl_use_pmk) {
  		memcpy(pmk, wl_pmk_given, sizeof(pmk));
-@@ -2652,10 +2767,32 @@
+@@ -2652,10 +2784,32 @@
  			memcpy(r + EK_REPLAY, e + EK_REPLAY, 8);
  			wl_hmac_sha1(ptk, 16, r, rl, NULL, 0, mic);
  			memcpy(r + EK_MIC, mic, 16);
@@ -323,7 +361,7 @@ diff -ruN orig/bsd/dev/sailfish_wlan.c mod/bsd/dev/sailfish_wlan.c
  			if (!done) {
  				break;
  			}
-@@ -2678,7 +2815,7 @@
+@@ -2678,7 +2832,7 @@
  wl_rekey(void)
  {
  	static uint8_t e[512], r[EK_DATA], kd[256];
@@ -332,7 +370,7 @@ diff -ruN orig/bsd/dev/sailfish_wlan.c mod/bsd/dev/sailfish_wlan.c
  	uint32_t n = wl_eapol_len;
  	memcpy(e, wl_eapol, n);
  	wl_eapol_len = 0;
-@@ -2739,6 +2876,11 @@
+@@ -2739,6 +2893,11 @@
  void
  sailfish_wlan_output(mbuf_t m)
  {
@@ -344,7 +382,7 @@ diff -ruN orig/bsd/dev/sailfish_wlan.c mod/bsd/dev/sailfish_wlan.c
  	lck_mtx_lock(wl_ifq_lock);
  	if (wl_ifq_count == WL_IFQ || !wl_net_up) {
  		lck_mtx_unlock(wl_ifq_lock);
-@@ -2849,8 +2991,8 @@
+@@ -2849,8 +3008,8 @@
  		switch (type) {
  		case A80211_SCAN_REQ:
  		case A80211_SCAN_REQ_MULTI:
@@ -355,7 +393,7 @@ diff -ruN orig/bsd/dev/sailfish_wlan.c mod/bsd/dev/sailfish_wlan.c
  			wl_kick();
  			break;
  		case A80211_ASSOCIATE: {                /* {version, mode, auth, ssid len @12, ssid @16, bssid @48, key len @60, cipher @64, key @72} */
-@@ -3266,10 +3408,12 @@
+@@ -3266,10 +3425,12 @@
  		}
  		if (wl_ms() >= next) {                  /* status every 10 s */
  			next += 10000;
@@ -370,7 +408,7 @@ diff -ruN orig/bsd/dev/sailfish_wlan.c mod/bsd/dev/sailfish_wlan.c
  		}
  		mbuf_t m = NULL;
  		lck_mtx_lock(wl_ifq_lock);
-@@ -3303,10 +3447,23 @@
+@@ -3303,10 +3464,23 @@
  			wl_requests();
  			bmiss = 0;
  		}
@@ -395,7 +433,7 @@ diff -ruN orig/bsd/dev/sailfish_wlan.c mod/bsd/dev/sailfish_wlan.c
  			}
  			sailfish_wlan_iokit_event(A80211_EV_SCAN_DONE, NULL, 0);
  		}
-@@ -3494,7 +3651,7 @@
+@@ -3494,7 +3668,7 @@
  	wl_put_mac(w, wl_bss.bssid);
  	w[3] = 1;                                       /* new assoc */
  	w[4] = aid;
@@ -404,7 +442,7 @@ diff -ruN orig/bsd/dev/sailfish_wlan.c mod/bsd/dev/sailfish_wlan.c
  	w[6] = wl_bss.cap;
  	w[7] = 10;
  	w[12] = 1;                                      /* nss */
-@@ -3610,13 +3767,8 @@
+@@ -3610,13 +3784,8 @@
  			wl_bss.ch = n->ch;
  			wl_bss.snr = n->snr;
  			wl_bss.cap = n->cap;
@@ -420,7 +458,7 @@ diff -ruN orig/bsd/dev/sailfish_wlan.c mod/bsd/dev/sailfish_wlan.c
  			wl_bss.found = true;
  			if (!wl_rsn_check()) {
  				printf("SAILFISH WLAN: join: unsupported security (need WPA2-PSK with CCMP)\n");
-@@ -3666,6 +3818,7 @@
+@@ -3666,6 +3835,7 @@
  			if (ok) {
  				bool found = wl_scan();
  				printf("SAILFISH WLAN: scan %s\n", found ? "found networks" : "FAILED");
