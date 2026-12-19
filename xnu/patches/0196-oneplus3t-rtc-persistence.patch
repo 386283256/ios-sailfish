@@ -1,8 +1,8 @@
 --- a/bsd/dev/sweet_ufs.c
 +++ b/bsd/dev/sweet_ufs.c
 @@ -724,19 +724,127 @@
- 	uint64_t total, seq;
- };
+ 	wakeup(&sweet_log_chan);
+ }
  
 +extern bool sweet_pmic_read(uint16_t ppid, uint8_t addr, uint8_t *out);
 +
