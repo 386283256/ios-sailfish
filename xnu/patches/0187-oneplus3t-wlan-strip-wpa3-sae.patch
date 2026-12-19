@@ -1,6 +1,6 @@
 diff -ruN orig/bsd/dev/sailfish_wlan.c mod/bsd/dev/sailfish_wlan.c
 --- orig/bsd/dev/sailfish_wlan.c	2026-12-19 23:56:23.343111700 +0800
-+++ mod/bsd/dev/sailfish_wlan.c	2026-12-20 00:03:12.688232000 +0800
++++ mod/bsd/dev/sailfish_wlan.c	2026-12-20 01:15:42.262642800 +0800
 @@ -1453,7 +1453,9 @@
  static uint32_t wl_htt_types;                   /* HTT T2H message types seen (logged once each) */
  static int32_t wl_txc_id = -1;                  /* last HTT tx completion: msdu id, status */
@@ -491,11 +491,11 @@ diff -ruN orig/bsd/dev/sailfish_wlan.c mod/bsd/dev/sailfish_wlan.c
 +			link_nudge = 0;
 +		}
 +		was_up = wl_net_up;
-+		if (wl_net_up && tx == conn_tx0 && link_nudge < 5u && wl_ms() - conn_up_ms >= (link_nudge + 1u) * 3000ull) {
-+			link_nudge++;
-+			printf("SAILFISH WLAN: no tx after link up (%u), nudging configd (500ms)\n", link_nudge);
++		if (wl_net_up && tx == conn_tx0 && link_nudge == 0u && wl_ms() - conn_up_ms >= 15000ull) {
++			link_nudge = 1u;
++			printf("SAILFISH WLAN: no tx 15s after link up, nudging configd once\n");
 +			sailfish_wlan_iokit_link(false);
-+			wl_msleep(500);
++			wl_msleep(200);
 +			wl_link_changed(true, false);
 +		}
  		if (wl_scan_req) {                      /* wifid (Settings) wants fresh results */
