@@ -1,0 +1,135 @@
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -12529,5 +12529,121 @@
+ }
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++#define SWEET_APFSIOC_MAINTAIN_DIR_STATS _IOW('J', 2, uint64_t)
++#define SWEET_APFSIOC_MARK_PURGEABLE     _IOWR('J', 68, uint64_t)
++#define SWEET_APFSIOC_SET_SYNCROOT       _IOW('J', 72, uint32_t)
++#define SWEET_APFSIOC_GET_SYNCROOT       _IOR('J', 72, uint32_t)
++#define SWEET_APFSIOC_PARENT_SYNCROOT    _IOR('J', 74, uint64_t)
++
++static LCK_GRP_DECLARE(sweet_sr_grp, "sweet_syncroot");
++static LCK_MTX_DECLARE(sweet_sr_lock, &sweet_sr_grp);
++static struct {
++	mount_t mp;
++	uint64_t ino;
++} sweet_syncroots[16];
++
++static uint64_t
++sweet_vnode_fileid(vnode_t vp, vfs_context_t ctx)
++{
++	struct vnode_attr va;
++	VATTR_INIT(&va);
++	VATTR_WANTED(&va, va_fileid);
++	if (vnode_getattr(vp, &va, ctx) == 0 && VATTR_IS_SUPPORTED(&va, va_fileid)) {
++		return va.va_fileid;
++	}
++	return 0;
++}
++
++static bool
++sweet_syncroot_contains(mount_t mp, uint64_t ino)
++{
++	bool found = false;
++	lck_mtx_lock(&sweet_sr_lock);
++	for (unsigned i = 0; i < 16; i++) {
++		if (sweet_syncroots[i].mp == mp && sweet_syncroots[i].ino == ino) {
++			found = true;
++			break;
++		}
++	}
++	lck_mtx_unlock(&sweet_sr_lock);
++	return found;
++}
++
++static int
++sweet_apfs_fsctl_fallback(vnode_t vp, u_long cmd, caddr_t data, vfs_context_t ctx)
++{
++	mount_t mp = vnode_mount(vp);
++	uint64_t ino;
++
++	switch (cmd) {
++	case SWEET_APFSIOC_MAINTAIN_DIR_STATS:
++	case SWEET_APFSIOC_MARK_PURGEABLE:
++		return 0;
++	case SWEET_APFSIOC_SET_SYNCROOT:
++		if (!vnode_isdir(vp)) {
++			return ENOTDIR;
++		}
++		ino = sweet_vnode_fileid(vp, ctx);
++		if (ino == 0) {
++			return 0;
++		}
++		lck_mtx_lock(&sweet_sr_lock);
++		if (*(uint32_t *)data != 0) {
++			int free_slot = -1;
++			bool exists = false;
++			for (unsigned i = 0; i < 16; i++) {
++				if (sweet_syncroots[i].mp == mp && sweet_syncroots[i].ino == ino) {
++					exists = true;
++					break;
++				}
++				if (free_slot < 0 && sweet_syncroots[i].ino == 0) {
++					free_slot = (int)i;
++				}
++			}
++			if (!exists && free_slot >= 0) {
++				sweet_syncroots[free_slot].mp = mp;
++				sweet_syncroots[free_slot].ino = ino;
++			}
++		} else {
++			for (unsigned i = 0; i < 16; i++) {
++				if (sweet_syncroots[i].mp == mp && sweet_syncroots[i].ino == ino) {
++					sweet_syncroots[i].mp = NULL;
++					sweet_syncroots[i].ino = 0;
++				}
++			}
++		}
++		lck_mtx_unlock(&sweet_sr_lock);
++		return 0;
++	case SWEET_APFSIOC_GET_SYNCROOT:
++		ino = sweet_vnode_fileid(vp, ctx);
++		*(uint32_t *)data = (ino != 0 && sweet_syncroot_contains(mp, ino)) ? 1u : 0u;
++		return 0;
++	case SWEET_APFSIOC_PARENT_SYNCROOT: {
++		uint64_t found = 0;
++		vnode_t cur = vnode_getparent(vp);
++		for (unsigned depth = 0; cur != NULLVP && depth < 64; depth++) {
++			uint64_t pino = sweet_vnode_fileid(cur, ctx);
++			if (pino != 0 && sweet_syncroot_contains(vnode_mount(cur), pino)) {
++				found = pino;
++				vnode_put(cur);
++				break;
++			}
++			vnode_t next = vnode_getparent(cur);
++			vnode_put(cur);
++			cur = next;
++		}
++		if (cur != NULLVP && found == 0) {
++			vnode_put(cur);
++		}
++		*(uint64_t *)data = found;
++		return 0;
++	}
++	default:
++		return ENOTTY;
++	}
++}
++#endif
++
+ /* ARGSUSED */
+ static int
+ fsctl_internal(proc_t p, vnode_t *arg_vp, u_long cmd, user_addr_t udata, u_long options, vfs_context_t ctx)
+@@ -12757,5 +12873,10 @@
+ 		}
+ 		/* Invoke the filesystem-specific code */
+ 		error = VNOP_IOCTL(vp, cmd, data, (int)options, ctx);
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++		if (error == ENOTTY || error == ENOTSUP) {
++			error = sweet_apfs_fsctl_fallback(vp, cmd, data, ctx);
++		}
++#endif
+ 	}
+ 	} /* end switch stmt */

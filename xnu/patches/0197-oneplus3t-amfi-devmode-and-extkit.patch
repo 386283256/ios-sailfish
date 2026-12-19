@@ -1,0 +1,51 @@
+--- a/bsd/kern/sweet_amfi.c
++++ b/bsd/kern/sweet_amfi.c
+@@ -22,6 +22,7 @@
+ #include <libkern/amfi/amfi.h>
+ #include <mach/kern_return.h>
+ #include <sys/proc.h>
++#include <sys/sysctl.h>
+ #include <sys/systm.h>
+ 
+ static void
+@@ -409,14 +410,39 @@
+  * failed insertions (a bad dylib must not kill backboardd) and interposing.
+  * Other ops fail as before (no policy).
+  */
+-#define SWEET_AMFI_DYLD_FLAGS   0x7bull
++#define SWEET_AMFI_DYLD_FLAGS   0x1ffull
++#define SWEET_AMFI_QUERY_BOOTARG_STATE 0x60
++#define SWEET_AMFI_BOOTARG_NOT_ENFORCING 0x86ull
++
++SYSCTL_DECL(_security_mac);
++SYSCTL_NODE(_security_mac, OID_AUTO, amfi, CTLFLAG_RW | CTLFLAG_LOCKED, 0, "AMFI");
++static int sweet_amfi_developer_mode_status = 1;
++SYSCTL_INT(_security_mac_amfi, OID_AUTO, developer_mode_status, CTLFLAG_RD | CTLFLAG_LOCKED,
++    &sweet_amfi_developer_mode_status, 0, "Developer mode status");
+ 
+ static int
+ sweet_amfi_syscall(__unused struct proc *p, int call, user_addr_t arg)
+ {
++	static int seen[8];
++	static unsigned nseen;
+ 	uint64_t a[2], flags = SWEET_AMFI_DYLD_FLAGS;
+ 
++	if (call == SWEET_AMFI_QUERY_BOOTARG_STATE) {
++		uint64_t state = SWEET_AMFI_BOOTARG_NOT_ENFORCING;
++		return copyout(&state, arg, sizeof(state));
++	}
+ 	if (call != 0x5a) {
++		bool found = false;
++		for (unsigned i = 0; i < nseen; i++) {
++			if (seen[i] == call) {
++				found = true;
++				break;
++			}
++		}
++		if (!found && nseen < 8) {
++			seen[nseen++] = call;
++			printf("SWEET AMFI: unhandled syscall %#x\n", call);
++		}
+ 		return ENOPOLICY;
+ 	}
+ 	if (copyin(arg, a, sizeof(a)) != 0 || a[1] == 0) {
