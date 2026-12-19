@@ -1,6 +1,6 @@
 --- a/bsd/dev/sweet_ufs.c
 +++ b/bsd/dev/sweet_ufs.c
-@@ -724,19 +724,127 @@
+@@ -750,17 +750,125 @@
  	wakeup(&sweet_log_chan);
  }
  
@@ -80,10 +80,8 @@
 +			rtc_last_saved = target;
 +		}
 +	}
- 	for (bool first = true; ; first = false) {
- 		if (!first) {
- 			(void)tsleep(&sweet_log_chan, PZERO, "sweetlog", hz);
- 		}
+ 	for (;;) {
+ 		(void)tsleep(&sweet_log_chan, PZERO, "sweetlog", hz * (int)sweet_log_secs);
 +		if (++rtc_ticks >= 5) {
 +			rtc_ticks = 0;
 +			clock_sec_t now_sec = 0;
