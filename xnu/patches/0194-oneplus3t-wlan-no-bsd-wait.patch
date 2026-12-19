@@ -1,0 +1,11 @@
+--- a/iokit/Kernel/arm/SailfishWLAN.cpp
++++ b/iokit/Kernel/arm/SailfishWLAN.cpp
+@@ -103,6 +103,7 @@
+ 	IOReturn setMulticastList(IOEthernetAddress *addrs, UInt32 count) APPLE_KEXT_OVERRIDE;
+ 	IOReturn setPromiscuousMode(bool active) APPLE_KEXT_OVERRIDE;
+ 	IONetworkInterface *createInterface(void) APPLE_KEXT_OVERRIDE;
++	UInt32 getFeatures(void) const APPLE_KEXT_OVERRIDE { return 1; }
+ 
+ 	void attach(const uint8_t *mac);
+ 	void link(bool up);
+
