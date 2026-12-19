@@ -1,8 +1,9 @@
 --- a/bsd/vfs/vfs_syscalls.c
 +++ b/bsd/vfs/vfs_syscalls.c
-@@ -12529,5 +12529,121 @@
- }
- 
+@@ -12564,6 +12564,122 @@
+ /*
+  * Make a filesystem-specific control call:
+  */
 +#if defined(ARM64_BOARD_CONFIG_SWEET)
 +#define SWEET_APFSIOC_MAINTAIN_DIR_STATS _IOW('J', 2, uint64_t)
 +#define SWEET_APFSIOC_MARK_PURGEABLE     _IOWR('J', 68, uint64_t)
