@@ -1,0 +1,45 @@
+--- a/iokit/Kernel/arm/SweetBattery.cpp
++++ b/iokit/Kernel/arm/SweetBattery.cpp
+@@ -45,7 +45,7 @@
+ 	int fLastMode;
+ 	uint8_t fLastRegs[6];
+ 	bool fWasExternal, fGauge;
+-	unsigned fGaugePercent, fGaugeMV;
++	unsigned fGaugePercent, fGaugeMV, fChargeChanges;
+ 	unsigned fChargeMA;
+ 	void setupCharger(void);
+ 	static bool secWrite(uint16_t address, uint8_t mask, uint8_t value);
+@@ -93,7 +93,7 @@
+ 	}
+ 	fLastMode = -1;
+ 	fWasExternal = fGauge = false;
+-	fGaugePercent = fGaugeMV = 0;
++	fGaugePercent = fGaugeMV = fChargeChanges = 0;
+ 	fLastRegs[5] = 0xff;
+ 	return true;
+ }
+@@ -279,10 +279,23 @@
+ 	if (external && !fWasExternal && fChargeMA != 0) {
+ 		setupCharger();
+ 	}
+-	fWasExternal = external;
+ 	bool full = external && percent == 100 && status && (chgr_rt & 0x82u);
+ 	bool charging = external && !full && (sample ? ma > 0 :
+ 	    (status && !(chgr & 0x08u) && ((chgr >> 1) & 3u) != 0));
++	/* At the end of charge, transient load can reverse the net current.
++	 * Require three consecutive polls for a change while still plugged in.
++	 * Unplug, termination and transitions off 100% remain immediate. */
++	if (external && fWasExternal && percent == 100 && fLastRegs[0] == 100 &&
++	    !full && fLastRegs[5] <= 1 && charging != (fLastRegs[5] != 0)) {
++		if (++fChargeChanges < 3) {
++			charging = fLastRegs[5] != 0;
++		} else {
++			fChargeChanges = 0;
++		}
++	} else {
++		fChargeChanges = 0;
++	}
++	fWasExternal = external;
+ 	if (fLastRegs[5] == 0xff) {
+ 		/* Charger setup as left by the bootloader (for the charging work). */
+ 		static const uint16_t cfg[] = {0x1340, 0x13f2, 0x13f4, 0x1307, 0x1309,
