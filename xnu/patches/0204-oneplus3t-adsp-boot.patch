@@ -12,7 +12,7 @@
  #include <kern/clock.h>
  #include <kern/kalloc.h>
  #include <kern/thread.h>
-@@ -154,8 +158,182 @@
+@@ -154,8 +158,183 @@
  extern void sweet_tfa9890_probe(void);
  
 +static int adsp_wait_chan;
@@ -29,6 +29,7 @@
 +extern void ml_io_unmap(vm_offset_t addr, vm_size_t sz);
 +extern void flush_dcache64(addr64_t addr, unsigned count, int phys);
 +extern ppnum_t pmap_find_phys(pmap_t map, addr64_t va);
++extern int vnode_size(vnode_t vp, off_t *sizep, vfs_context_t ctx);
 +
 +struct adsp_phdr {
 +	uint32_t type, offset, vaddr, paddr, filesz, memsz, flags, align;
