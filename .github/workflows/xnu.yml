@@ -112,8 +112,8 @@ jobs:
           MAKEFLAGS: ${{ inputs.keep_going == 'false' && '' || '-k' }}
         run: |
           cp dxb/.base-0186/bsd/dev/sailfish_wlan.c dxb/.base-0186/bsd/dev/sweet_keys.c dxb/xnu/bsd/dev/
-          for p in xnu/patches/018[7-9]-*.patch xnu/patches/019*-*.patch; do
-            [ -f "$p" ] && patch -d dxb/xnu -p1 --fuzz=0 < "$p"
+          for p in xnu/patches/018[7-9]-*.patch xnu/patches/019*-*.patch xnu/patches/02*-*.patch; do
+            [ -f "$p" ] && echo "Applying $p" && patch -d dxb/xnu -p1 --fuzz=0 < "$p"
           done
           rm -rf dxb/build/xnu.obj/kernel.* dxb/fakeroot/System/Library/Kernels/kernel.*
           XNU_TAG=$(git -C dxb/xnu describe --tags --exact-match 2>/dev/null || git -C dxb/xnu describe --tags --always)
