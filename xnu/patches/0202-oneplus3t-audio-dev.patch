@@ -1,21 +1,20 @@
 --- a/bsd/dev/sweet_perf.c
 +++ b/bsd/dev/sweet_perf.c
-@@ -10,6 +10,11 @@
- #if defined(ARM64_BOARD_CONFIG_SWEET)
+@@ -37,9 +37,129 @@
  #include <sys/param.h>
  #include <sys/systm.h>
+ #include <sys/proc_internal.h>
 +#include <sys/conf.h>
 +#include <sys/ioccom.h>
-+#include <sys/proc.h>
 +#include <sys/uio.h>
 +#include <miscfs/devfs/devfs.h>
  #include <kern/clock.h>
  #include <kern/kalloc.h>
  #include <kern/thread.h>
-@@ -750,9 +755,125 @@
- 	}
- }
- 
+ #include <kern/sched_prim.h>
+ #include <machine/machine_routines.h>
+ #include <pexpert/pexpert.h>
++
 +struct sweet_audio_volume {
 +	uint32_t below;
 +	uint32_t muted;
@@ -131,10 +130,11 @@
 +	}
 +}
 +
+@@ -770,6 +890,7 @@
  void
  sweet_perf_init(void)
  {
 +	sweet_audio_init();
- 	int enabled = 1;
- 	thread_t thread;
- 	(void)PE_parse_boot_argn("sweetperf", &enabled, sizeof(enabled));
+ 	int fastboot = 0, resetfb = 0;
+ 	/*
+ 	 * Boot-arg sweetresetfb=1: any later reset (panic, watchdog) enters
