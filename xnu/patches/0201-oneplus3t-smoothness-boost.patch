@@ -85,7 +85,7 @@
  		if ((clk_rd(apc1, CLK_MUX) & 3u) == 1u) {
 +			dvfs_active_perf = 2150;
 +			dvfs_active_pwr = 1593;
- 			return;
+ 			return;         /* perf PLL running: turbo (or part of it) applied */
  		}
  	}
 @@ -564,6 +570,14 @@
