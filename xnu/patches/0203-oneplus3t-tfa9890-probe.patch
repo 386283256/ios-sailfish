@@ -1,0 +1,84 @@
+--- a/bsd/dev/sweet_touch.c
++++ b/bsd/dev/sweet_touch.c
+@@ -370,4 +370,66 @@
+ 	*ma = (int16_t)raw;
+ 	return true;
+ }
++
++static bool
++op3_tfa_rd(vm_offset_t base, uint8_t reg, uint16_t *val)
++{
++	uint8_t bytes[2];
++	const uint32_t clk = (82u << 16) | (3u << 8) | 104u;
++	if (qup_xfer(base, 0x36, clk, false, &reg, 1) ||
++	    qup_xfer(base, 0x36, clk, true, bytes, 2)) {
++		return false;
++	}
++	*val = ((uint16_t)bytes[0] << 8) | bytes[1];
++	return true;
++}
++
++void
++sweet_tfa9890_probe(void)
++{
++	vm_offset_t base = ml_io_map(0x07577000, 0x1000);
++	vm_offset_t vote = ml_io_map(TOUCH_GCC_VOTE_PA, 0x1000);
++	vm_offset_t gcc = ml_io_map(0x0031d000, 0x1000);
++	vm_offset_t sda = ml_io_map(TOUCH_TLMM_PA + 47 * 4096, 4096);
++	vm_offset_t scl = ml_io_map(TOUCH_TLMM_PA + 48 * 4096, 4096);
++	vm_offset_t rst = ml_io_map(TOUCH_TLMM_PA + 16 * 4096, 4096);
++	if (!base || !vote || !gcc || !sda || !scl || !rst) {
++		printf("SWEET TFA9890: MMIO map failed\n");
++		return;
++	}
++	touch_wr(vote, 4, touch_rd(vote, 4) | (1u << 17));
++	touch_wr(gcc, 8, touch_rd(gcc, 8) | 1u);
++	for (unsigned i = 0; touch_rd(gcc, 8) & (1u << 31); ++i) {
++		if (i >= 1000) {
++			printf("SWEET TFA9890: QUP3 clock timeout\n");
++			return;
++		}
++		delay(1);
++	}
++	touch_wr(sda, 0, 3u << 2);
++	touch_wr(scl, 0, 3u << 2);
++	touch_wr(rst, 0, 1u << 9);
++	touch_wr(rst, 4, 2u);
++	delay(2000);
++	touch_wr(rst, 4, 0u);
++	delay(5000);
++	touch_wr(base, QUP_SW_RESET, 1);
++	delay(10);
++	if (!qup_state(base, QUP_STATE_RESET)) {
++		printf("SWEET TFA9890: QUP3 reset failed\n");
++		return;
++	}
++	touch_wr(base, QUP_CONFIG, QUP_MINI_CORE | QUP_N_VAL);
++	touch_wr(base, QUP_I2C_MASTER_GEN, 0);
++	uint16_t rev = 0, sts = 0, i2s = 0, sys = 0;
++	if (op3_tfa_rd(base, 0x03, &rev) &&
++	    op3_tfa_rd(base, 0x00, &sts) &&
++	    op3_tfa_rd(base, 0x04, &i2s) &&
++	    op3_tfa_rd(base, 0x09, &sys)) {
++		printf("SWEET TFA9890: rev=%#x status=%#x i2s=%#x sys=%#x\n", rev, sts, i2s, sys);
++	} else {
++		printf("SWEET TFA9890: I2C probe failed\n");
++	}
++}
++
+ static int
+--- a/bsd/dev/sweet_perf.c
++++ b/bsd/dev/sweet_perf.c
+@@ -150,9 +150,12 @@
+ 	.d_type     = 0,
+ };
+ 
++extern void sweet_tfa9890_probe(void);
++
+ static void
+ sweet_audio_init(void)
+ {
++	sweet_tfa9890_probe();
+ 	int maj = cdevsw_add(-1, &sweet_audio_cdevsw);
+ 	if (maj >= 0) {
+ 		devfs_make_node(makedev(maj, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0666, "sweet-audio");
