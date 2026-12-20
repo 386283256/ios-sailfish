@@ -1,0 +1,188 @@
+--- a/bsd/dev/sweet_perf.c
++++ b/bsd/dev/sweet_perf.c
+@@ -41,7 +41,11 @@
+ #include <sys/ioccom.h>
+ #include <sys/proc.h>
+ #include <sys/uio.h>
+ #include <miscfs/devfs/devfs.h>
++#include <sys/vnode.h>
++#include <sys/fcntl.h>
++#include <vm/vm_kern.h>
++#include <vm/pmap.h>
+ #include <kern/clock.h>
+ #include <kern/kalloc.h>
+ #include <kern/thread.h>
+@@ -152,9 +156,173 @@
+ 
+ extern void sweet_tfa9890_probe(void);
+ 
++extern vm_offset_t ml_io_map_wcomb(vm_offset_t phys_addr, vm_size_t size);
++extern void ml_io_unmap(vm_offset_t addr, vm_size_t sz);
++extern void flush_dcache64(addr64_t addr, unsigned count, int phys);
++extern ppnum_t pmap_find_phys(pmap_t map, addr64_t va);
++
++struct adsp_phdr {
++	uint32_t type, offset, vaddr, paddr, filesz, memsz, flags, align;
++};
++
++static int64_t
++adsp_scm_call(uint32_t svc, uint32_t cmd, uint32_t arginfo, uint64_t a, uint64_t b, uint64_t c, uint64_t *r1)
++{
++	uint64_t fn = (1ull << 30) | (2ull << 24) | ((uint64_t)svc << 8) | cmd;
++	for (int busy = 0;; busy++) {
++		uint64_t a0 = fn, a6 = 0;
++		register uint64_t x0 __asm__("x0"), x1 __asm__("x1"), x2 __asm__("x2"), x3 __asm__("x3");
++		register uint64_t x4 __asm__("x4"), x5 __asm__("x5"), x6 __asm__("x6"), x7 __asm__("x7");
++		do {
++			x0 = a0; x1 = arginfo; x2 = a; x3 = b; x4 = c; x5 = 0; x6 = a6; x7 = 0;
++			__asm__ volatile("smc #0"
++			    : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3), "+r"(x4), "+r"(x5), "+r"(x6), "+r"(x7)
++			    :
++			    : "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "memory");
++			a0 = 1;
++			a6 = x6;
++		} while (x0 == 1);
++		if ((int64_t)x0 != -12 || busy >= 20) {
++			if (r1) {
++				*r1 = x1;
++			}
++			return (int64_t)x0;
++		}
++		delay(30000);
++	}
++}
++
++static bool
++adsp_read_file(const char *path, void *dst, size_t max_len, size_t *out_len)
++{
++	vfs_context_t ctx = vfs_context_kernel();
++	vnode_t vp = NULLVP;
++	if (vnode_open(path, FREAD, 0, 0, &vp, ctx) != 0 || vp == NULLVP) {
++		return false;
++	}
++	off_t sz = 0;
++	if (vnode_size(vp, &sz, ctx) != 0 || sz <= 0 || (size_t)sz > max_len) {
++		vnode_close(vp, FREAD, ctx);
++		return false;
++	}
++	const size_t chunk = 65536;
++	uint8_t *tmp = kalloc_data(chunk, Z_WAITOK);
++	if (tmp == NULL) {
++		vnode_close(vp, FREAD, ctx);
++		return false;
++	}
++	size_t off = 0;
++	bool ok = true;
++	while (off < (size_t)sz) {
++		int n = (int)MIN(chunk, (size_t)sz - off);
++		int resid = 0;
++		if (vn_rdwr(UIO_READ, vp, (caddr_t)tmp, n, (off_t)off, UIO_SYSSPACE, IO_NODELOCKED,
++		    vfs_context_ucred(ctx), &resid, current_proc()) != 0 || resid != 0) {
++			ok = false;
++			break;
++		}
++		memcpy((uint8_t *)dst + off, tmp, (size_t)n);
++		off += (size_t)n;
++	}
++	kfree_data(tmp, chunk);
++	vnode_close(vp, FREAD, ctx);
++	if (ok && out_len != NULL) {
++		*out_len = (size_t)sz;
++	}
++	return ok;
++}
++
++static void
++sweet_adsp_thread(__unused void *arg, __unused wait_result_t wr)
++{
++	vm_offset_t meta_va = 0;
++	if (kmem_alloc_contig(kernel_map, &meta_va, 4 * PAGE_SIZE, PAGE_MASK, 0, 0,
++	    KMA_DATA | KMA_ZERO, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
++		printf("SWEET ADSP: meta alloc failed\n");
++		return;
++	}
++	size_t mdt_len = 0;
++	bool found = false;
++	for (int t = 0; t < 120; t++) {
++		if (adsp_read_file("/private/var/fw/adsp/adsp.mdt", (void *)meta_va, 4 * PAGE_SIZE, &mdt_len)) {
++			found = true;
++			break;
++		}
++		perf_wait_ms(500);
++	}
++	if (!found || mdt_len < 0x34) {
++		printf("SWEET ADSP: /private/var/fw/adsp/adsp.mdt missing\n");
++		return;
++	}
++	const uint8_t *m = (const uint8_t *)meta_va;
++	uint32_t phoff = *(const uint32_t *)(m + 0x1c);
++	uint16_t phnum = *(const uint16_t *)(m + 0x2c);
++	uint32_t lo = ~0u, hi = 0;
++	for (uint32_t i = 0; i < phnum && phoff + (i + 1) * 32 <= mdt_len; i++) {
++		const struct adsp_phdr *ph = (const struct adsp_phdr *)(m + phoff + i * 32);
++		if (ph->type != 1 || ((ph->flags >> 24) & 7) == 2 || ph->memsz == 0) {
++			continue;
++		}
++		if (ph->paddr < lo) lo = ph->paddr;
++		uint32_t end = (ph->paddr + ph->memsz + 0xfffu) & ~0xfffu;
++		if (end > hi) hi = end;
++	}
++	uint32_t size = (hi > lo) ? (hi - lo) : 0;
++	if (size == 0 || size > 0x02d00000u) {
++		printf("SWEET ADSP: bad ELF range %#x..%#x\n", lo, hi);
++		return;
++	}
++	flush_dcache64((addr64_t)ptoa_64(pmap_find_phys(kernel_pmap, meta_va)), 4 * PAGE_SIZE, TRUE);
++	uint64_t meta_pa = ptoa_64(pmap_find_phys(kernel_pmap, meta_va));
++	uint64_t r1 = 0;
++	int64_t r = adsp_scm_call(2, 1, 2u | (2u << 6), 1, meta_pa, 0, &r1);
++	printf("SWEET ADSP: init_image (%zu bytes) -> %lld/%llx\n", mdt_len, r, r1);
++	if (r != 0 || r1 != 0) return;
++	r = adsp_scm_call(2, 2, 3, 1, 0x8ea00000ULL, size, &r1);
++	printf("SWEET ADSP: mem_setup (0x8ea00000 + %#x) -> %lld/%llx\n", size, r, r1);
++	if (r != 0 || r1 != 0) return;
++	vm_offset_t dst = ml_io_map_wcomb(0x8ea00000ULL, size);
++	if (!dst) {
++		printf("SWEET ADSP: map 0x8ea00000 failed\n");
++		return;
++	}
++	bzero((void *)dst, size);
++	for (uint32_t i = 0; i < phnum && phoff + (i + 1) * 32 <= mdt_len; i++) {
++		const struct adsp_phdr *ph = (const struct adsp_phdr *)(m + phoff + i * 32);
++		if (ph->type != 1 || ((ph->flags >> 24) & 7) == 2 || ph->filesz == 0) {
++			continue;
++		}
++		char segpath[64];
++		snprintf(segpath, sizeof(segpath), "/private/var/fw/adsp/adsp.b%02u", i);
++		size_t got = 0;
++		if (!adsp_read_file(segpath, (void *)(dst + (ph->paddr - lo)), ph->filesz, &got)) {
++			printf("SWEET ADSP: failed reading %s\n", segpath);
++			ml_io_unmap(dst, size);
++			return;
++		}
++	}
++	__builtin_arm_dsb(DSB_SY);
++	ml_io_unmap(dst, size);
++	r = adsp_scm_call(2, 5, 1, 1, 0, 0, &r1);
++	printf("SWEET ADSP: auth_and_reset -> %lld/%llx\n", r, r1);
++	if (r == 0 && r1 == 0) {
++		perf_wait_ms(1000);
++		vm_offset_t smem = ml_io_map_wcomb(0x86000000ULL, PAGE_SIZE);
++		if (smem) {
++			volatile uint32_t *s = (volatile uint32_t *)smem;
++			printf("SWEET ADSP: smem hdr=%#x %#x %#x %#x\n", s[0], s[1], s[2], s[3]);
++			ml_io_unmap(smem, PAGE_SIZE);
++		}
++	}
++}
++
+ static void
+ sweet_audio_init(void)
+ {
++	thread_t at;
++	if (kernel_thread_start(sweet_adsp_thread, NULL, &at) == KERN_SUCCESS) {
++		thread_deallocate(at);
++	}
+ 	sweet_tfa9890_probe();
+ 	int maj = cdevsw_add(-1, &sweet_audio_cdevsw);
+ 	if (maj >= 0) {
