@@ -1,0 +1,167 @@
+--- a/bsd/dev/sweet_perf.c
++++ b/bsd/dev/sweet_perf.c
+@@ -601,6 +601,152 @@
+ 	}
+ }
+ 
++#define ADSP_IPC_SMD_BIT        (1u << 8)
++#define ADSP_ITEM_SMD_TBL       13u
++#define ADSP_ITEM_SMD_INFO_BASE 14u
++#define ADSP_ITEM_SMD_FIFO_BASE 338u
++
++struct adsp_smd_alloc_ent {
++	char name[20];
++	uint32_t cid, ctype, ref_count;
++};
++
++struct adsp_smd_ch_info {
++	uint32_t state;
++	uint8_t fDSR, fCTS, fCD, fRI, fHEAD, fTAIL, fSTATE, fBLOCK;
++	uint32_t tail, head;
++};
++
++struct adsp_apr_hdr {
++	uint16_t hdr_field, pkt_size;
++	uint8_t src_svc, src_domain;
++	uint16_t src_port;
++	uint8_t dest_svc, dest_domain;
++	uint16_t dest_port;
++	uint32_t token, opcode;
++};
++
++static void
++adsp_smd_ring(void)
++{
++	if (adsp_ipc_va != 0) {
++		__asm__ volatile("dsb sy" ::: "memory");
++		*(volatile uint32_t *)(adsp_ipc_va + ADSP_IPC_DOORBELL_OFF) = ADSP_IPC_SMD_BIT;
++		__asm__ volatile("dsb sy" ::: "memory");
++	}
++}
++
++static void
++adsp_smd_wr_fifo(uint32_t fifo_off, uint32_t hsz, uint32_t *tail, const void *buf, uint32_t len)
++{
++	const uint8_t *b = (const uint8_t *)buf;
++	uint32_t pos = *tail;
++	for (uint32_t i = 0; i < len; i += 4) {
++		uint32_t w = 0;
++		for (uint32_t k = 0; k < 4 && (i + k) < len; k++) w |= (uint32_t)b[i + k] << (8 * k);
++		adsp_smem_poke(fifo_off + pos, w);
++		pos = (pos + 4u) % hsz;
++	}
++	*tail = pos;
++}
++
++static void
++adsp_smd_rd_fifo(uint32_t fifo_off, uint32_t hsz, uint32_t *head, void *buf, uint32_t len)
++{
++	uint8_t *b = (uint8_t *)buf;
++	uint32_t pos = *head;
++	for (uint32_t i = 0; i < len; i++) {
++		adsp_smem_peek(fifo_off + pos, &b[i], 1);
++		pos = (pos + 1u) % hsz;
++	}
++	*head = pos;
++}
++
++static void
++adsp_smd_apr_bringup(void)
++{
++	uint32_t tbl_sz = 0, tbl_off = adsp_smem_item(ADSP_ITEM_SMD_TBL, &tbl_sz);
++	if (tbl_off == 0 || tbl_sz < sizeof(struct adsp_smd_alloc_ent)) {
++		printf("SWEET ADSP: smd tbl missing\n");
++		return;
++	}
++	int apr_cid = -1;
++	uint32_t nent = MIN(tbl_sz / (uint32_t)sizeof(struct adsp_smd_alloc_ent), 64u);
++	for (uint32_t i = 0; i < nent; i++) {
++		struct adsp_smd_alloc_ent ent;
++		adsp_smem_peek(tbl_off + i * (uint32_t)sizeof(ent), &ent, sizeof(ent));
++		if (ent.name[0] == '\0') continue;
++		ent.name[19] = '\0';
++		printf("SWEET ADSP: smd[%u] cid=%u ctype=%#x name=%s\n", i, ent.cid, ent.ctype, ent.name);
++		if (strcmp(ent.name, "apr_audio_svc") == 0) apr_cid = (int)ent.cid;
++	}
++	if (apr_cid < 0) return;
++	uint32_t info_sz = 0, fifo_sz = 0;
++	uint32_t info_off = adsp_smem_item(ADSP_ITEM_SMD_INFO_BASE + (uint32_t)apr_cid, &info_sz);
++	uint32_t fifo_off = adsp_smem_item(ADSP_ITEM_SMD_FIFO_BASE + (uint32_t)apr_cid, &fifo_sz);
++	if (info_off == 0 || info_sz < 40 || fifo_off == 0 || fifo_sz < 64) {
++		printf("SWEET ADSP: smd info/fifo missing %#x(%u) %#x(%u)\n", info_off, info_sz, fifo_off, fifo_sz);
++		return;
++	}
++	uint32_t hsz = fifo_sz / 2u, tx_fifo = fifo_off, rx_fifo = fifo_off + hsz;
++	uint32_t tx_info = info_off, rx_info = info_off + 20u;
++	adsp_smem_poke(tx_info + 0, 1u);
++	adsp_smem_poke(tx_info + 4, 0x00010101u);
++	adsp_smem_poke(tx_info + 8, 0x00010000u);
++	adsp_smem_poke(tx_info + 12, 0u);
++	adsp_smem_poke(tx_info + 16, 0u);
++	adsp_smd_ring();
++	struct adsp_smd_ch_info rx;
++	bzero(&rx, sizeof(rx));
++	for (int t = 0; t < 100; t++) {
++		adsp_smem_peek(rx_info, &rx, sizeof(rx));
++		if (rx.state == 1u || rx.state == 2u) break;
++		adsp_wait_ms(20);
++	}
++	adsp_smem_poke(tx_info + 0, 2u);
++	adsp_smem_poke(tx_info + 8, 0x00010000u);
++	adsp_smd_ring();
++	for (int t = 0; t < 100; t++) {
++		adsp_smem_peek(rx_info, &rx, sizeof(rx));
++		if (rx.state == 2u) break;
++		adsp_wait_ms(20);
++	}
++	printf("SWEET ADSP: smd apr_audio_svc cid=%d fifo=%u rx_state=%u\n", apr_cid, hsz, rx.state);
++	if (rx.state != 2u) return;
++	uint32_t smd_hdr[5] = { 20u, 0u, 0u, 0u, 0u };
++	struct adsp_apr_hdr apr = {
++		.hdr_field = 0x0005u, .pkt_size = 20u,
++		.src_svc = 3u, .src_domain = 5u, .src_port = 0u,
++		.dest_svc = 3u, .dest_domain = 4u, .dest_port = 0u,
++		.token = 0x1234u, .opcode = 0x00012905u,
++	};
++	uint32_t tx_tail = 0;
++	adsp_smd_wr_fifo(tx_fifo, hsz, &tx_tail, smd_hdr, sizeof(smd_hdr));
++	adsp_smd_wr_fifo(tx_fifo, hsz, &tx_tail, &apr, sizeof(apr));
++	__asm__ volatile("dmb sy" ::: "memory");
++	adsp_smem_poke(tx_info + 12, tx_tail);
++	adsp_smem_poke(tx_info + 8, 0x00010100u);
++	adsp_smd_ring();
++	for (int t = 0; t < 100; t++) {
++		adsp_smem_peek(rx_info, &rx, sizeof(rx));
++		if (rx.head != rx.tail) {
++			uint32_t rhdr[5] = {0}, rx_head = rx.head;
++			adsp_smd_rd_fifo(rx_fifo, hsz, &rx_head, rhdr, sizeof(rhdr));
++			uint32_t plen = MIN(rhdr[0], 128u);
++			uint32_t rwords[32] = {0};
++			if (plen > 0) adsp_smd_rd_fifo(rx_fifo, hsz, &rx_head, rwords, plen);
++			if (rhdr[0] > plen) rx_head = (rx_head + (rhdr[0] - plen)) % hsz;
++			adsp_smem_poke(rx_info + 16, rx_head);
++			adsp_smem_poke(rx_info + 8, 0x00000001u);
++			adsp_smd_ring();
++			printf("SWEET ADSP: APR RSP len=%u opcode=%#x tok=%#x w0=%#x w1=%#x w2=%#x\n",
++			    rhdr[0], rwords[4], rwords[3], rwords[5], rwords[6], rwords[7]);
++			break;
++		}
++		adsp_wait_ms(20);
++	}
++}
++
+ struct adsp_phdr {
+ 	uint32_t type, offset, vaddr, paddr, filesz, memsz, flags, align;
+ };
+@@ -755,7 +901,10 @@
+ 	__asm__ volatile("dsb sy" ::: "memory");
+ 	r = adsp_scm_call(2, 5, 1, 1, 0, 0, &r1);
+ 	printf("SWEET ADSP: auth_and_reset -> %lld/%llx\n", r, r1);
+-	if (r == 0 && r1 == 0) adsp_glink_bringup();
++	if (r == 0 && r1 == 0) {
++		adsp_glink_bringup();
++		adsp_smd_apr_bringup();
++	}
+ }
+ 
+ static void
