@@ -1,6 +1,6 @@
 --- a/bsd/dev/sweet_perf.c
 +++ b/bsd/dev/sweet_perf.c
-@@ -601,6 +601,152 @@
+@@ -601,6 +601,160 @@
  	}
  }
  
@@ -118,42 +118,50 @@
 +	if (rx.state != 2u) return;
 +	uint32_t smd_hdr[5] = { 20u, 0u, 0u, 0u, 0u };
 +	struct adsp_apr_hdr apr = {
-+		.hdr_field = 0x0005u, .pkt_size = 20u,
++		.hdr_field = 0x0050u, .pkt_size = 20u,
 +		.src_svc = 3u, .src_domain = 5u, .src_port = 0u,
 +		.dest_svc = 3u, .dest_domain = 4u, .dest_port = 0u,
 +		.token = 0x1234u, .opcode = 0x00012905u,
 +	};
-+	uint32_t tx_tail = 0;
-+	adsp_smd_wr_fifo(tx_fifo, hsz, &tx_tail, smd_hdr, sizeof(smd_hdr));
-+	adsp_smd_wr_fifo(tx_fifo, hsz, &tx_tail, &apr, sizeof(apr));
++	uint32_t tx_head = 0;
++	adsp_smd_wr_fifo(tx_fifo, hsz, &tx_head, smd_hdr, sizeof(smd_hdr));
++	adsp_smd_wr_fifo(tx_fifo, hsz, &tx_head, &apr, sizeof(apr));
 +	__asm__ volatile("dmb sy" ::: "memory");
-+	adsp_smem_poke(tx_info + 12, tx_tail);
-+	adsp_smem_poke(tx_info + 8, 0x00010100u);
++	adsp_smem_poke(tx_info + 16, tx_head);
++	adsp_smem_poke(tx_info + 8, 0x00000001u);
 +	adsp_smd_ring();
++	bool got = false;
 +	for (int t = 0; t < 100; t++) {
 +		adsp_smem_peek(rx_info, &rx, sizeof(rx));
-+		if (rx.head != rx.tail) {
-+			uint32_t rhdr[5] = {0}, rx_head = rx.head;
-+			adsp_smd_rd_fifo(rx_fifo, hsz, &rx_head, rhdr, sizeof(rhdr));
++		if (rx.tail != rx.head) {
++			uint32_t rhdr[5] = {0}, rx_tail = rx.tail;
++			adsp_smd_rd_fifo(rx_fifo, hsz, &rx_tail, rhdr, sizeof(rhdr));
 +			uint32_t plen = MIN(rhdr[0], 128u);
 +			uint32_t rwords[32] = {0};
-+			if (plen > 0) adsp_smd_rd_fifo(rx_fifo, hsz, &rx_head, rwords, plen);
-+			if (rhdr[0] > plen) rx_head = (rx_head + (rhdr[0] - plen)) % hsz;
-+			adsp_smem_poke(rx_info + 16, rx_head);
-+			adsp_smem_poke(rx_info + 8, 0x00000001u);
++			if (plen > 0) adsp_smd_rd_fifo(rx_fifo, hsz, &rx_tail, rwords, plen);
++			if (rhdr[0] > plen) rx_tail = (rx_tail + (rhdr[0] - plen)) % hsz;
++			adsp_smem_poke(rx_info + 12, rx_tail);
++			adsp_smem_poke(rx_info + 8, 0x00000100u);
 +			adsp_smd_ring();
 +			printf("SWEET ADSP: APR RSP len=%u opcode=%#x tok=%#x w0=%#x w1=%#x w2=%#x\n",
 +			    rhdr[0], rwords[4], rwords[3], rwords[5], rwords[6], rwords[7]);
++			got = true;
 +			break;
 +		}
 +		adsp_wait_ms(20);
++	}
++	if (!got) {
++		struct adsp_smd_ch_info tx;
++		adsp_smem_peek(tx_info, &tx, sizeof(tx));
++		adsp_smem_peek(rx_info, &rx, sizeof(rx));
++		printf("SWEET ADSP: APR timeout tx=%u/%u rx=%u/%u\n", tx.tail, tx.head, rx.tail, rx.head);
 +	}
 +}
 +
  struct adsp_phdr {
  	uint32_t type, offset, vaddr, paddr, filesz, memsz, flags, align;
  };
-@@ -755,7 +901,10 @@
+@@ -755,7 +909,10 @@
  	__asm__ volatile("dsb sy" ::: "memory");
  	r = adsp_scm_call(2, 5, 1, 1, 0, 0, &r1);
  	printf("SWEET ADSP: auth_and_reset -> %lld/%llx\n", r, r1);
