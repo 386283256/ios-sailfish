@@ -1,6 +1,6 @@
 --- a/bsd/dev/sweet_touch.c
 +++ b/bsd/dev/sweet_touch.c
-@@ -370,4 +370,66 @@
+@@ -370,5 +370,66 @@
  	*ma = (int16_t)raw;
  	return true;
  }
@@ -65,7 +65,7 @@
 +		printf("SWEET TFA9890: I2C probe failed\n");
 +	}
 +}
-+
+ 
  static int
 --- a/bsd/dev/sweet_perf.c
 +++ b/bsd/dev/sweet_perf.c
