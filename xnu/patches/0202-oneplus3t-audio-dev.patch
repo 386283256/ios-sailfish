@@ -1,0 +1,140 @@
+--- a/bsd/dev/sweet_perf.c
++++ b/bsd/dev/sweet_perf.c
+@@ -10,6 +10,11 @@
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+ #include <sys/param.h>
+ #include <sys/systm.h>
++#include <sys/conf.h>
++#include <sys/ioccom.h>
++#include <sys/proc.h>
++#include <sys/uio.h>
++#include <miscfs/devfs/devfs.h>
+ #include <kern/clock.h>
+ #include <kern/kalloc.h>
+ #include <kern/thread.h>
+@@ -750,9 +755,125 @@
+ 	}
+ }
+ 
++struct sweet_audio_volume {
++	uint32_t below;
++	uint32_t muted;
++};
++#define SWEET_AUDIO_SET_VOLUME _IOW('r', 1, struct sweet_audio_volume)
++
++typedef uint32_t (*sweet_audio_sink_t)(const int16_t *frames, uint32_t count);
++static sweet_audio_sink_t sweet_audio_sink;
++static uint32_t sweet_audio_vol_below, sweet_audio_vol_muted;
++static uint64_t sweet_audio_frames, sweet_audio_nonzero, sweet_audio_next_log = 48000;
++static int sweet_audio_peak;
++static uint32_t sweet_audio_open_logs, sweet_audio_vol_logs, sweet_audio_write_logs;
++
++void
++sweet_audio_set_sink(const char *name, sweet_audio_sink_t sink)
++{
++	(void)name;
++	sweet_audio_sink = sink;
++}
++
++static int
++sweet_audio_open(__unused dev_t dev, __unused int flags, __unused int devtype, __unused proc_t p)
++{
++	if (sweet_audio_open_logs++ < 8) {
++		char name[32] = {0};
++		proc_selfname(name, sizeof(name));
++		printf("SWEET AUDIO: opened by %s\n", name);
++	}
++	return 0;
++}
++
++static int
++sweet_audio_close(__unused dev_t dev, __unused int flags, __unused int devtype, __unused proc_t p)
++{
++	return 0;
++}
++
++static int
++sweet_audio_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
++{
++	int16_t buf[512 * 2];
++	while (uio_resid(uio) >= 4) {
++		int nbytes = (int)MIN((user_ssize_t)sizeof(buf), uio_resid(uio) & ~3);
++		int err = uiomove((caddr_t)buf, nbytes, uio);
++		if (err) {
++			return err;
++		}
++		uint32_t frames = (uint32_t)(nbytes / 4);
++		if (sweet_audio_sink != NULL) {
++			(void)sweet_audio_sink(buf, frames);
++		}
++		sweet_audio_frames += frames;
++		for (uint32_t i = 0; i < frames * 2; i++) {
++			int s = buf[i];
++			int a = s < 0 ? -s : s;
++			if (a > 8) {
++				sweet_audio_nonzero++;
++			}
++			if (a > sweet_audio_peak) {
++				sweet_audio_peak = a;
++			}
++		}
++		if (sweet_audio_frames >= sweet_audio_next_log && sweet_audio_write_logs < 30) {
++			sweet_audio_write_logs++;
++			sweet_audio_next_log = sweet_audio_frames + 48000;
++			printf("SWEET AUDIO: %llu frames (%llu nonzero, peak=%d)\n",
++			    sweet_audio_frames, sweet_audio_nonzero, sweet_audio_peak);
++			sweet_audio_peak = 0;
++		}
++	}
++	return 0;
++}
++
++static int
++sweet_audio_ioctl(__unused dev_t dev, u_long cmd, caddr_t data, __unused int fflag, __unused proc_t p)
++{
++	if (cmd == SWEET_AUDIO_SET_VOLUME) {
++		const struct sweet_audio_volume *v = (const struct sweet_audio_volume *)data;
++		sweet_audio_vol_below = v->below;
++		sweet_audio_vol_muted = v->muted;
++		if (sweet_audio_vol_logs++ < 40) {
++			printf("SWEET AUDIO: vol below=%u muted=%u\n", v->below, v->muted);
++		}
++		return 0;
++	}
++	return ENOTTY;
++}
++
++static const struct cdevsw sweet_audio_cdevsw = {
++	.d_open     = sweet_audio_open,
++	.d_close    = sweet_audio_close,
++	.d_read     = eno_rdwrt,
++	.d_write    = sweet_audio_write,
++	.d_ioctl    = sweet_audio_ioctl,
++	.d_stop     = eno_stop,
++	.d_reset    = eno_reset,
++	.d_ttys     = NULL,
++	.d_select   = eno_select,
++	.d_mmap     = eno_mmap,
++	.d_strategy = eno_strat,
++	.d_reserved_1 = eno_getc,
++	.d_reserved_2 = eno_putc,
++	.d_type     = 0,
++};
++
++static void
++sweet_audio_init(void)
++{
++	int maj = cdevsw_add(-1, &sweet_audio_cdevsw);
++	if (maj >= 0) {
++		devfs_make_node(makedev(maj, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0666, "sweet-audio");
++		printf("SWEET AUDIO: /dev/sweet-audio ready (major %d)\n", maj);
++	}
++}
++
+ void
+ sweet_perf_init(void)
+ {
++	sweet_audio_init();
+ 	int enabled = 1;
+ 	thread_t thread;
+ 	(void)PE_parse_boot_argn("sweetperf", &enabled, sizeof(enabled));

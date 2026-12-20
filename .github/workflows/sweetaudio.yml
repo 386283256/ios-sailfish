@@ -1,0 +1,41 @@
+name: sweetaudio
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "tools/sweetaudio/**"
+      - ".github/workflows/sweetaudio.yml"
+
+concurrency:
+  group: sweetaudio-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build SweetAudio.driver
+        run: |
+          set -e
+          mkdir -p out/SweetAudio.driver
+          xcrun -sdk iphoneos clang -arch arm64 -mcpu=kryo -miphoneos-version-min=16.0 \
+            -O2 -Wall -bundle -framework CoreFoundation \
+            -Itools/sweetaudio \
+            -o out/SweetAudio.driver/AnnibaleAudio \
+            tools/sweetaudio/audio_plugin.c
+          cp tools/sweetaudio/audio_plugin.plist out/SweetAudio.driver/Info.plist
+          codesign -f -s - out/SweetAudio.driver/AnnibaleAudio
+          ls -lh out/SweetAudio.driver
+          file out/SweetAudio.driver/AnnibaleAudio
+          shasum -a 256 out/SweetAudio.driver/AnnibaleAudio
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sweetaudio-driver
+          path: out/SweetAudio.driver/
+          retention-days: 14
