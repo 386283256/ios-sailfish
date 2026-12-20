@@ -1,0 +1,124 @@
+--- a/bsd/dev/sweet_perf.c
++++ b/bsd/dev/sweet_perf.c
+@@ -564,6 +564,30 @@
+ extern bool sweet_rpm_clk_scaling(void);
+ extern void sweet_gpu_set_idle(bool idle);
+ 
++static int
++dvfs_soc_temp_decic(void)
++{
++	static vm_offset_t tm[2];
++	static const uint32_t pa[2] = { 0x4a9000u, 0x4ad000u }, n[2] = { 13, 8 };
++	int max = 400;
++	for (int b = 0; b < 2; b++) {
++		if (!tm[b]) {
++			tm[b] = ml_io_map(pa[b], 0x1000);
++		}
++		for (uint32_t i = 0; tm[b] && i < n[b]; i++) {
++			uint32_t v = *(volatile uint32_t *)(tm[b] + 0xa0 + 4 * i);
++			int t = (int)(v & 0xfffu);
++			if (t & 0x800) {
++				t -= 0x1000;
++			}
++			if ((v & (1u << 21)) && t > max) {
++				max = t;
++			}
++		}
++	}
++	return max;
++}
++
+ static void
+ perf_thread(void *arg, wait_result_t result)
+ {
+@@ -593,9 +617,10 @@
+ 	thread_bind(NULL);
+ 	top_gen = 1;
+ 	perf_top(0);
+ 	int dvfs = 1;
+ 	(void)PE_parse_boot_argn("sweetdvfs", &dvfs, sizeof(dvfs));
+-	bool dvfs_idle = false;
++	int dvfs_state = 0;
++	bool therm_hot = false;
+ 	uint32_t dvfs_idle_ticks = 0, dvfs_moves = sweet_touch_moves, dvfs_logs = 0;
+ 	uint64_t dvfs_swaps = sweet_fb_stat_swaps;
+ 	uint64_t swaps = 0, presents = 0, pabs = 0, t = mach_absolute_time(), gap[4] = {0};
+@@ -633,35 +658,54 @@
+ 		for (int w = 0; w < 20; w++) {
+ 			perf_wait_ms(500);
+ 			if (!dvfs) {
+ 				continue;
+ 			}
+-			bool active = (sweet_touch_moves != dvfs_moves) || (sweet_fb_stat_swaps != dvfs_swaps);
+-			dvfs_moves = sweet_touch_moves;
+-			dvfs_swaps = sweet_fb_stat_swaps;
++			uint64_t sw_now = sweet_fb_stat_swaps;
++			uint32_t mv_now = sweet_touch_moves;
++			bool active = (mv_now != dvfs_moves) || ((sw_now - dvfs_swaps) >= 4);
++			dvfs_moves = mv_now;
++			dvfs_swaps = sw_now;
++			int tc = dvfs_soc_temp_decic();
++			if (tc >= 680) {
++				therm_hot = true;
++			} else if (tc < 580) {
++				therm_hot = false;
++			}
++			int target = dvfs_state;
+ 			if (active) {
+ 				dvfs_idle_ticks = 0;
+-				if (dvfs_idle) {
+-					dvfs_set_mhz(&clk_pwr, dvfs_apc0, 1228, true);
+-					dvfs_set_mhz(&clk_perf, dvfs_apc1, 1363, false);
+-					if (ddr > 0) {
+-						(void)sweet_rpm_clk(0x326b6c63u, 0, (uint32_t)ddr * 1000u);
+-					}
+-					sweet_gpu_set_idle(false);
+-					dvfs_idle = false;
+-					if (dvfs_logs++ < 10) {
+-						printf("SWEET DVFS: -> active (1228/1363 MHz, GPU 400)\n");
+-					}
++				target = therm_hot ? 2 : (tc >= 580 ? 1 : 0);
++			} else if (++dvfs_idle_ticks >= 6) {
++				target = 2;
++			} else if (therm_hot) {
++				target = 2;
++			}
++			if (target != dvfs_state) {
++				if (target == 2) {
++					sweet_gpu_set_idle(true);
++					if (ddr > 0) {
++						(void)sweet_rpm_clk(0x326b6c63u, 0, 508000u);
++					}
++					dvfs_set_mhz(&clk_perf, dvfs_apc1, 384, false);
++					dvfs_set_mhz(&clk_pwr, dvfs_apc0, 384, true);
++				} else if (target == 1) {
++					dvfs_set_mhz(&clk_pwr, dvfs_apc0, 960, true);
++					dvfs_set_mhz(&clk_perf, dvfs_apc1, 960, false);
++					if (ddr > 0) {
++						(void)sweet_rpm_clk(0x326b6c63u, 0, 1016000u);
++					}
++					sweet_gpu_set_idle(false);
++				} else {
++					dvfs_set_mhz(&clk_pwr, dvfs_apc0, 1228, true);
++					dvfs_set_mhz(&clk_perf, dvfs_apc1, 1363, false);
++					if (ddr > 0) {
++						(void)sweet_rpm_clk(0x326b6c63u, 0, (uint32_t)ddr * 1000u);
++					}
++					sweet_gpu_set_idle(false);
+ 				}
+-			} else if (!dvfs_idle && ++dvfs_idle_ticks >= 6) {
+-				sweet_gpu_set_idle(true);
+-				if (ddr > 0) {
+-					(void)sweet_rpm_clk(0x326b6c63u, 0, 508000u);
+-				}
+-				dvfs_set_mhz(&clk_perf, dvfs_apc1, 556, false);
+-				dvfs_set_mhz(&clk_pwr, dvfs_apc0, 614, true);
+-				dvfs_idle = true;
+-				if (dvfs_logs++ < 10) {
+-					printf("SWEET DVFS: -> idle (614/556 MHz, DDR 1016, GPU 200)\n");
++				dvfs_state = target;
++				if (dvfs_logs++ < 20) {
++					printf("SWEET DVFS: -> state %d (temp %d.%d C)\n", target, tc / 10, (tc % 10 + 10) % 10);
+ 				}
+ 			}
+ 		}
