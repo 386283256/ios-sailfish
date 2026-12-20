@@ -1,0 +1,407 @@
+--- a/bsd/dev/sweet_perf.c
++++ b/bsd/dev/sweet_perf.c
+@@ -170,6 +170,388 @@
+ extern ppnum_t pmap_find_phys(pmap_t map, addr64_t va);
+ extern int vnode_size(vnode_t vp, off_t *sizep, vfs_context_t ctx);
+ 
++#define ADSP_SMEM_PA          0x86000000ULL
++#define ADSP_SMEM_SIZE        0x00200000u
++#define ADSP_IPC_PA           0x09820000ULL
++#define ADSP_IPC_DOORBELL_OFF 0x10u
++#define ADSP_IPC_GLINK_BIT    (1u << 9)
++#define ADSP_SMEM_US          0u
++#define ADSP_SMEM_ADSP        2u
++#define ADSP_SMEM_GLOBAL      0xfffeu
++#define ADSP_SMEM_CANARY      0xa5a5u
++#define ADSP_ITEM_CRASH       423u
++#define ADSP_ITEM_SMP2P_OURS  429u
++#define ADSP_ITEM_SMP2P_THEIR 443u
++#define ADSP_ITEM_GLINK_DESC  478u
++#define ADSP_ITEM_GLINK_OUR_Q 479u
++#define ADSP_ITEM_GLINK_THEIR 480u
++#define ADSP_GLINK_Q_SIZE     0x4000u
++#define ADSP_GLINK_VER        0u
++#define ADSP_GLINK_VER_ACK    1u
++#define ADSP_GLINK_OPEN       2u
++#define ADSP_GLINK_CLOSE      3u
++#define ADSP_GLINK_OPEN_ACK   4u
++#define ADSP_GLINK_INTENT     5u
++#define ADSP_GLINK_RX_REQ     7u
++#define ADSP_GLINK_RX_REQ_ACK 8u
++#define ADSP_GLINK_TX_DATA    9u
++#define ADSP_GLINK_CLOSE_ACK  11u
++#define ADSP_GLINK_TX_CONT    12u
++#define ADSP_GLINK_DONE_REUSE 14u
++
++struct adsp_smem_toc_ent {
++	uint32_t offset, size, flags;
++	uint16_t host0, host1;
++	uint32_t cacheline, reserved[7];
++};
++
++struct adsp_smem_toc {
++	uint8_t magic[4];
++	uint32_t version, count, reserved[5];
++};
++
++struct adsp_smem_part {
++	uint8_t magic[4];
++	uint16_t host0, host1;
++	uint32_t size, free_uncached, free_cached, reserved[3];
++};
++
++struct adsp_smem_entry {
++	uint16_t canary, item;
++	uint32_t size;
++	uint16_t padding_data, padding_header;
++	uint32_t reserved;
++};
++
++struct adsp_smp2p_item {
++	uint32_t magic, version;
++	uint16_t local, remote, total, valid;
++	uint32_t flags;
++	struct { char name[16]; uint32_t value; } entry[16];
++};
++
++static volatile uint8_t *adsp_smem;
++static vm_offset_t adsp_ipc_va;
++
++static bool
++adsp_smem_peek(uint32_t off, void *dst, uint32_t sz)
++{
++	if (adsp_smem == NULL || (uint64_t)off + sz > ADSP_SMEM_SIZE) {
++		return false;
++	}
++	for (uint32_t i = 0; i < sz; i++) {
++		((uint8_t *)dst)[i] = adsp_smem[off + i];
++	}
++	return true;
++}
++
++static void
++adsp_smem_poke(uint32_t off, uint32_t val)
++{
++	if (adsp_smem != NULL && (uint64_t)off + 4u <= ADSP_SMEM_SIZE) {
++		__asm__ volatile("dsb sy" ::: "memory");
++		*(volatile uint32_t *)(adsp_smem + off) = val;
++		__asm__ volatile("dsb sy" ::: "memory");
++	}
++}
++
++static void
++adsp_ipc_ring(void)
++{
++	if (adsp_ipc_va != 0) {
++		__asm__ volatile("dsb sy" ::: "memory");
++		*(volatile uint32_t *)(adsp_ipc_va + ADSP_IPC_DOORBELL_OFF) = ADSP_IPC_GLINK_BIT;
++		__asm__ volatile("dsb sy" ::: "memory");
++	}
++}
++
++static uint32_t
++adsp_smem_part_find(uint16_t h0, uint16_t h1, uint32_t *part_sz, uint32_t *cline)
++{
++	struct adsp_smem_toc toc;
++	struct adsp_smem_toc_ent ent;
++	struct adsp_smem_part part;
++	uint32_t toc_off = ADSP_SMEM_SIZE - 0x1000u;
++	if (!adsp_smem_peek(toc_off, &toc, sizeof(toc)) || memcmp(toc.magic, "$TOC", 4) != 0) {
++		toc_off = 0;
++		if (!adsp_smem_peek(toc_off, &toc, sizeof(toc)) || memcmp(toc.magic, "$TOC", 4) != 0) {
++			return 0;
++		}
++	}
++	for (uint32_t i = 0; i < toc.count && i < 64; i++) {
++		if (!adsp_smem_peek(toc_off + (uint32_t)sizeof(toc) + i * (uint32_t)sizeof(ent), &ent, sizeof(ent))) {
++			return 0;
++		}
++		if (ent.offset == 0 || ent.size == 0 || (uint64_t)ent.offset + ent.size > ADSP_SMEM_SIZE) {
++			continue;
++		}
++		if (!((ent.host0 == h0 && ent.host1 == h1) || (ent.host0 == h1 && ent.host1 == h0))) {
++			continue;
++		}
++		if (!adsp_smem_peek(ent.offset, &part, sizeof(part)) || memcmp(part.magic, "$PRT", 4) != 0) {
++			return 0;
++		}
++		if (part_sz) *part_sz = part.size;
++		if (cline) *cline = ent.cacheline;
++		return ent.offset;
++	}
++	return 0;
++}
++
++static uint32_t
++adsp_smem_item_in_part(uint16_t h0, uint16_t h1, uint32_t wanted, uint32_t *sz_out)
++{
++	uint32_t psz = 0, cline = 0;
++	uint32_t poff = adsp_smem_part_find(h0, h1, &psz, &cline);
++	struct adsp_smem_part part;
++	struct adsp_smem_entry e;
++	if (poff == 0 || !adsp_smem_peek(poff, &part, sizeof(part)) ||
++	    part.free_uncached > psz || part.free_cached > psz ||
++	    part.free_uncached > part.free_cached || (uint64_t)poff + psz > ADSP_SMEM_SIZE) {
++		return 0;
++	}
++	for (uint32_t at = (uint32_t)sizeof(part); (uint64_t)at + sizeof(e) <= part.free_uncached; ) {
++		if (!adsp_smem_peek(poff + at, &e, sizeof(e)) || e.canary != ADSP_SMEM_CANARY ||
++		    e.padding_data > e.size || (uint64_t)e.size > psz) {
++			break;
++		}
++		uint64_t data = (uint64_t)poff + at + sizeof(e) + e.padding_header;
++		if (data + e.size > (uint64_t)poff + part.free_uncached || data + e.size > ADSP_SMEM_SIZE) {
++			break;
++		}
++		if (e.item == wanted) {
++			if (sz_out) *sz_out = e.size - e.padding_data;
++			return (uint32_t)data;
++		}
++		uint64_t step = sizeof(e) + (uint64_t)e.padding_header + e.size;
++		if ((uint64_t)at + step > part.free_uncached) break;
++		at = (uint32_t)(at + step);
++	}
++	if (cline != 0 && cline <= psz) {
++		for (uint32_t at = psz - cline; at >= part.free_cached && at < psz; ) {
++			if (!adsp_smem_peek(poff + at, &e, sizeof(e)) || e.canary != ADSP_SMEM_CANARY ||
++			    e.padding_data > e.size || (uint64_t)e.size > at - part.free_cached) {
++				break;
++			}
++			uint64_t sub = (uint64_t)e.padding_header + e.size;
++			if (at < sub) break;
++			uint64_t data = (uint64_t)poff + (at - sub);
++			if (data < (uint64_t)poff + part.free_cached ||
++			    data + e.size > (uint64_t)poff + psz || data + e.size > ADSP_SMEM_SIZE) {
++				break;
++			}
++			if (e.item == wanted) {
++				if (sz_out) *sz_out = e.size - e.padding_data;
++				return (uint32_t)data;
++			}
++			uint64_t decr = sub + cline;
++			if (at < decr) break;
++			at = (uint32_t)(at - decr);
++		}
++	}
++	return 0;
++}
++
++static uint32_t
++adsp_smem_item(uint32_t wanted, uint32_t *sz_out)
++{
++	uint32_t at = adsp_smem_item_in_part(ADSP_SMEM_US, ADSP_SMEM_ADSP, wanted, sz_out);
++	return at != 0 ? at : adsp_smem_item_in_part(ADSP_SMEM_GLOBAL, ADSP_SMEM_GLOBAL, wanted, sz_out);
++}
++
++static uint32_t
++adsp_smem_alloc_item(uint32_t item, uint32_t size)
++{
++	uint32_t esz = 0, at = adsp_smem_item(item, &esz);
++	if (at != 0) return esz >= size ? at : 0;
++	uint32_t poff = adsp_smem_part_find(ADSP_SMEM_US, ADSP_SMEM_ADSP, NULL, NULL);
++	struct adsp_smem_part part;
++	uint32_t padded = (size + 7u) & ~7u;
++	if (poff == 0 || !adsp_smem_peek(poff, &part, sizeof(part)) ||
++	    part.free_uncached + sizeof(struct adsp_smem_entry) + padded > part.free_cached) {
++		return 0;
++	}
++	uint32_t hdr = poff + part.free_uncached;
++	uint32_t data = hdr + (uint32_t)sizeof(struct adsp_smem_entry);
++	for (uint32_t i = 0; i < padded; i += 4) adsp_smem_poke(data + i, 0);
++	adsp_smem_poke(hdr + 0, ADSP_SMEM_CANARY | (item << 16));
++	adsp_smem_poke(hdr + 4, padded);
++	adsp_smem_poke(hdr + 8, (uint16_t)(padded - size));
++	adsp_smem_poke(hdr + 12, 0);
++	__asm__ volatile("dmb sy" ::: "memory");
++	adsp_smem_poke(poff + 12, part.free_uncached + (uint32_t)sizeof(struct adsp_smem_entry) + padded);
++	return data;
++}
++
++static uint32_t
++adsp_glink_rd32(uint32_t q_off, uint32_t q_sz, uint32_t at)
++{
++	uint32_t v = 0;
++	adsp_smem_peek(q_off + (at % q_sz), &v, 4);
++	return v;
++}
++
++static bool
++adsp_glink_wr(uint32_t q_off, uint32_t q_sz, uint32_t *wpos, uint32_t our_w_off, const void *buf, uint32_t len)
++{
++	const uint8_t *b = (const uint8_t *)buf;
++	uint32_t aligned = (len + 7u) & ~7u;
++	if (q_sz < 8 || aligned >= q_sz - 8 || *wpos >= q_sz) return false;
++	uint32_t pos = *wpos;
++	for (uint32_t i = 0; i < aligned; i += 4) {
++		uint32_t w = 0;
++		for (uint32_t k = 0; k < 4 && (i + k) < len; k++) {
++			w |= (uint32_t)b[i + k] << (8 * k);
++		}
++		adsp_smem_poke(q_off + (pos % q_sz), w);
++		pos = (pos + 4u) % q_sz;
++	}
++	__asm__ volatile("dmb sy" ::: "memory");
++	*wpos = pos;
++	adsp_smem_poke(our_w_off, pos);
++	adsp_ipc_ring();
++	return true;
++}
++
++static void
++adsp_glink_cmd2(uint32_t q, uint32_t qsz, uint32_t *wp, uint32_t woff, uint16_t cmd, uint16_t p1, uint32_t p2)
++{
++	uint32_t words[2] = { cmd | ((uint32_t)p1 << 16), p2 };
++	adsp_glink_wr(q, qsz, wp, woff, words, sizeof(words));
++}
++
++static void
++adsp_glink_open(uint32_t q, uint32_t qsz, uint32_t *wp, uint32_t woff, uint16_t cid, const char *name)
++{
++	uint8_t pkt[32] = {0};
++	uint16_t nlen = (uint16_t)(strlen(name) + 1), cmd = ADSP_GLINK_OPEN;
++	memcpy(pkt + 0, &cmd, 2);
++	memcpy(pkt + 2, &cid, 2);
++	memcpy(pkt + 4, &nlen, 2);
++	memcpy(pkt + 8, name, nlen);
++	adsp_glink_wr(q, qsz, wp, woff, pkt, 8u + nlen);
++}
++
++static void
++adsp_glink_bringup(void)
++{
++	adsp_smem = (volatile uint8_t *)ml_io_map_wcomb(ADSP_SMEM_PA, ADSP_SMEM_SIZE);
++	adsp_ipc_va = ml_io_map(ADSP_IPC_PA, PAGE_SIZE);
++	if (adsp_smem == NULL || adsp_ipc_va == 0) {
++		printf("SWEET ADSP: smem/ipc map failed\n");
++		return;
++	}
++	uint32_t psz = 0, poff = adsp_smem_part_find(ADSP_SMEM_US, ADSP_SMEM_ADSP, &psz, NULL);
++	printf("SWEET ADSP: smem part(0,2) off=%#x sz=%#x\n", poff, psz);
++	uint32_t smp_off = 0, smp_sz = 0, tq = 0, tq_sz = 0, cr_off = 0, cr_sz = 0;
++	for (int t = 0; t < 30; t++) {
++		if (smp_off == 0) smp_off = adsp_smem_item(ADSP_ITEM_SMP2P_THEIR, &smp_sz);
++		if (tq == 0) tq = adsp_smem_item(ADSP_ITEM_GLINK_THEIR, &tq_sz);
++		if (cr_off == 0) cr_off = adsp_smem_item(ADSP_ITEM_CRASH, &cr_sz);
++		if (smp_off != 0 || tq != 0) break;
++		adsp_wait_ms(100);
++	}
++	if (cr_off != 0 && cr_sz > 0) {
++		char cr[96] = {0};
++		adsp_smem_peek(cr_off, cr, MIN(cr_sz, (uint32_t)(sizeof(cr) - 1)));
++		if (cr[0] != '\0') printf("SWEET ADSP: crash_reason=%s\n", cr);
++	}
++	if (smp_off != 0 && smp_sz >= 24) {
++		struct adsp_smp2p_item sp;
++		adsp_smem_peek(smp_off, &sp, MIN(smp_sz, (uint32_t)sizeof(sp)));
++		printf("SWEET ADSP: smp2p magic=%#x valid=%u\n", sp.magic, sp.valid);
++		for (uint16_t i = 0; i < sp.valid && i < 8; i++) {
++			char nm[17] = {0};
++			memcpy(nm, sp.entry[i].name, 16);
++			printf("SWEET ADSP: smp2p[%u] %s=%#x\n", i, nm, sp.entry[i].value);
++		}
++	}
++	uint32_t desc = adsp_smem_alloc_item(ADSP_ITEM_GLINK_DESC, 32);
++	uint32_t our_q = adsp_smem_alloc_item(ADSP_ITEM_GLINK_OUR_Q, ADSP_GLINK_Q_SIZE);
++	if (desc == 0 || our_q == 0) {
++		printf("SWEET ADSP: glink alloc failed desc=%#x q=%#x\n", desc, our_q);
++		return;
++	}
++	uint32_t our_w_off = desc + 4, their_r_off = desc + 8, their_w_off = desc + 12, wp = 0;
++	adsp_smem_poke(our_w_off, 0);
++	adsp_smem_poke(their_r_off, 0);
++	adsp_glink_cmd2(our_q, ADSP_GLINK_Q_SIZE, &wp, our_w_off, ADSP_GLINK_VER, 1, 1);
++	bool ver_ack = false;
++	uint16_t apr_rcid = 0, apr_lcid = 0;
++	uint32_t intents = 0;
++	for (int t = 0; t < 250; t++) {
++		if (tq == 0) tq = adsp_smem_item(ADSP_ITEM_GLINK_THEIR, &tq_sz);
++		if (tq != 0 && tq_sz >= 8) {
++			uint32_t r = 0, w = 0;
++			adsp_smem_peek(their_r_off, &r, 4);
++			adsp_smem_peek(their_w_off, &w, 4);
++			while (r != w && r < tq_sz && w < tq_sz) {
++				uint32_t w0 = adsp_glink_rd32(tq, tq_sz, r);
++				uint32_t w1 = adsp_glink_rd32(tq, tq_sz, r + 4);
++				uint16_t cmd = (uint16_t)(w0 & 0xffffu), param = (uint16_t)(w0 >> 16);
++				uint64_t step = 8;
++				if (cmd == ADSP_GLINK_VER) {
++					adsp_glink_cmd2(our_q, ADSP_GLINK_Q_SIZE, &wp, our_w_off, ADSP_GLINK_VER_ACK, param, w1 & 1u);
++				} else if (cmd == ADSP_GLINK_VER_ACK) {
++					ver_ack = true;
++					printf("SWEET ADSP: GLINK VERSION_ACK v=%u feat=%#x\n", param, w1);
++				} else if (cmd == ADSP_GLINK_OPEN) {
++					char nm[32] = {0};
++					uint16_t nlen = (uint16_t)(w1 & 0xffffu);
++					step = ((uint64_t)8 + nlen + 7ULL) & ~7ULL;
++					for (uint16_t i = 0; i < nlen && i < sizeof(nm) - 1; i++) {
++						adsp_smem_peek(tq + (((uint64_t)r + 8ULL + i) % tq_sz), &nm[i], 1);
++					}
++					printf("SWEET ADSP: GLINK OPEN cid=%u name=%s\n", param, nm);
++					adsp_glink_cmd2(our_q, ADSP_GLINK_Q_SIZE, &wp, our_w_off, ADSP_GLINK_OPEN_ACK, param, 0);
++					if (strcmp(nm, "apr_audio_svc") == 0) {
++						apr_rcid = param;
++						if (apr_lcid == 0) {
++							apr_lcid = 2;
++							adsp_glink_open(our_q, ADSP_GLINK_Q_SIZE, &wp, our_w_off, apr_lcid, nm);
++						}
++						for (uint32_t id = 1; id <= 4; id++) {
++							uint32_t ipkt[4] = { ADSP_GLINK_INTENT | ((uint32_t)apr_lcid << 16), 1u, 2048u, id };
++							adsp_glink_wr(our_q, ADSP_GLINK_Q_SIZE, &wp, our_w_off, ipkt, sizeof(ipkt));
++						}
++					}
++				} else if (cmd == ADSP_GLINK_OPEN_ACK) {
++					printf("SWEET ADSP: GLINK OPEN_ACK cid=%u\n", param);
++				} else if (cmd == ADSP_GLINK_INTENT) {
++					step = 8ULL + (uint64_t)w1 * 8ULL;
++					intents += w1;
++					printf("SWEET ADSP: GLINK INTENT cid=%u cnt=%u\n", param, w1);
++				} else if (cmd == ADSP_GLINK_RX_REQ) {
++					adsp_glink_cmd2(our_q, ADSP_GLINK_Q_SIZE, &wp, our_w_off, ADSP_GLINK_RX_REQ_ACK, param, 1);
++					uint32_t ipkt[4] = { ADSP_GLINK_INTENT | ((uint32_t)apr_lcid << 16), 1u, 2048u, 99u };
++					adsp_glink_wr(our_q, ADSP_GLINK_Q_SIZE, &wp, our_w_off, ipkt, sizeof(ipkt));
++				} else if (cmd == ADSP_GLINK_TX_DATA || cmd == ADSP_GLINK_TX_CONT) {
++					uint32_t chunk = adsp_glink_rd32(tq, tq_sz, r + 8);
++					uint32_t left = adsp_glink_rd32(tq, tq_sz, r + 12);
++					step = ((uint64_t)16 + chunk + 7ULL) & ~7ULL;
++					if (left == 0 && param == apr_rcid && apr_lcid != 0) {
++						adsp_glink_cmd2(our_q, ADSP_GLINK_Q_SIZE, &wp, our_w_off, ADSP_GLINK_DONE_REUSE, apr_lcid, w1);
++					}
++				} else if (cmd == ADSP_GLINK_CLOSE) {
++					adsp_glink_cmd2(our_q, ADSP_GLINK_Q_SIZE, &wp, our_w_off, ADSP_GLINK_CLOSE_ACK, param, 0);
++				}
++				if (step == 0 || step > tq_sz) {
++					r = w;
++					adsp_smem_poke(their_r_off, r);
++					break;
++				}
++				r = (uint32_t)(((uint64_t)r + step) % tq_sz);
++				adsp_smem_poke(their_r_off, r);
++				adsp_smem_peek(their_w_off, &w, 4);
++			}
++		}
++		if (ver_ack && apr_rcid != 0 && intents > 0) break;
++		adsp_wait_ms(20);
++	}
++	printf("SWEET ADSP: glink done ver_ack=%d apr_rcid=%u apr_lcid=%u intents=%u\n",
++	    ver_ack ? 1 : 0, apr_rcid, apr_lcid, intents);
++}
++
+ struct adsp_phdr {
+ 	uint32_t type, offset, vaddr, paddr, filesz, memsz, flags, align;
+ };
+@@ -324,14 +706,7 @@
+ 	__asm__ volatile("dsb sy" ::: "memory");
+ 	r = adsp_scm_call(2, 5, 1, 1, 0, 0, &r1);
+ 	printf("SWEET ADSP: auth_and_reset -> %lld/%llx\n", r, r1);
+-	if (r == 0 && r1 == 0) {
+-		adsp_wait_ms(1000);
+-		vm_offset_t smem = ml_io_map_wcomb(0x86000000ULL, PAGE_SIZE);
+-		if (smem) {
+-			volatile uint32_t *s = (volatile uint32_t *)smem;
+-			printf("SWEET ADSP: smem hdr=%#x %#x %#x %#x\n", s[0], s[1], s[2], s[3]);
+-		}
+-	}
++	if (r == 0 && r1 == 0) adsp_glink_bringup();
+ }
+ 
+ static void
