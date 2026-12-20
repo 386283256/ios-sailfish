@@ -1,8 +1,8 @@
 --- a/bsd/dev/sweet_perf.c
 +++ b/bsd/dev/sweet_perf.c
-@@ -41,7 +41,11 @@
+@@ -40,7 +40,11 @@
+ #include <sys/conf.h>
  #include <sys/ioccom.h>
- #include <sys/proc.h>
  #include <sys/uio.h>
  #include <miscfs/devfs/devfs.h>
 +#include <sys/vnode.h>
@@ -170,7 +170,7 @@
 +			return;
 +		}
 +	}
-+	__builtin_arm_dsb(DSB_SY);
++	__asm__ volatile("dsb sy" ::: "memory");
 +	ml_io_unmap(dst, size);
 +	r = adsp_scm_call(2, 5, 1, 1, 0, 0, &r1);
 +	printf("SWEET ADSP: auth_and_reset -> %lld/%llx\n", r, r1);
