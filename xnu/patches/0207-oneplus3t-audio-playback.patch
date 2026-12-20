@@ -69,13 +69,13 @@
 +static LCK_GRP_DECLARE(adsp_smd_lck_grp, "adsp-smd");
 +static LCK_MTX_DECLARE(adsp_smd_lock, &adsp_smd_lck_grp);
 +static uint32_t g_smd_tx_info, g_smd_rx_info, g_smd_tx_fifo, g_smd_rx_fifo, g_smd_hsz, g_smd_tx_head;
-+static uint32_t g_apr_tok = 0x2000u, g_asm_mmap, g_asm_seq = 1u;
++static uint32_t g_apr_tok = 0x2000u, g_asm_mmap, g_asm_seq = 1u, g_last_hwords;
 +static bool g_smd_ready;
 +
  static void
  adsp_smd_ring(void)
  {
-@@ -661,6 +670,231 @@
+@@ -661,6 +670,233 @@
  	*head = pos;
  }
  
@@ -97,6 +97,7 @@
 +		if (hwords < 5u) hwords = 5u;
 +		if (wait_tok != 0 && rhdr[0] >= hwords * 4u && rwords[3] == wait_tok && got != NULL && !(*got)) {
 +			*got = true;
++			g_last_hwords = hwords;
 +			if (rsp_op) *rsp_op = rwords[4];
 +			if (rsp_w && max_w > 0 && plen > hwords * 4u) {
 +				uint32_t nw = MIN((plen - hwords * 4u) / 4u, max_w);
@@ -253,7 +254,7 @@
 +	bzero(rw, sizeof(rw));
 +	bool ao_ok = adsp_apr_rpc(8u, 0u, 0x00010326u, &adm_open, sizeof(adm_open), &rsp_op, rw, 8u);
 +	uint16_t copp = (uint16_t)(rw[1] & 0xffffu);
-+	printf("SWEET ADSP: ADM open ok=%d rsp=%#x st=%#x copp=%u\n", ao_ok ? 1 : 0, rsp_op, rw[0], copp);
++	printf("SWEET ADSP: ADM open ok=%d hw=%u rsp=%#x st=%#x copp=%u\n", ao_ok ? 1 : 0, g_last_hwords, rsp_op, rw[0], copp);
 +	uint32_t asm_open[4] = { 0u, (16u << 16), 0x00010C68u, 0x00010DA5u };
 +	bool so_ok = adsp_apr_rpc(7u, 0x0101u, 0x00010DB3u, asm_open, sizeof(asm_open), &rsp_op, rw, 8u);
 +	uint32_t so_st = rw[1];
@@ -289,6 +290,7 @@
 +	bool rn_ok = adsp_apr_rpc(7u, 0x0101u, 0x00010DAAu, run_cmd, sizeof(run_cmd), &rsp_op, rw, 8u);
 +	printf("SWEET ADSP: audio pipeline ready ao=%d so=%d(%#x) am=%d(%#x) af=%d(%#x) mm=%d rn=%d(%#x) copp=%u mmap=%#x\n",
 +	    ao_ok ? 1 : 0, so_ok ? 1 : 0, so_st, am_ok ? 1 : 0, am_st, af_ok ? 1 : 0, af_st, mm_ok ? 1 : 0, rn_ok ? 1 : 0, rw[1], copp, g_asm_mmap);
++	return;
 +	if (!ao_ok || !so_ok || !am_ok || !af_ok || !mm_ok || !rn_ok || g_asm_mmap == 0) return;
 +	adsp_wait_ms(2000);
 +	for (uint32_t s = 0; s < 10u; s++) {
@@ -307,7 +309,7 @@
  static void
  adsp_smd_apr_bringup(void)
  {
-@@ -743,6 +977,14 @@
+@@ -743,6 +979,14 @@
  			printf("SWEET ADSP: APR RSP len=%u opcode=%#x tok=%#x w0=%#x w1=%#x w2=%#x\n",
  			    rhdr[0], rwords[4], rwords[3], rwords[5], rwords[6], rwords[7]);
  			got = true;
