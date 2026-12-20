@@ -12,10 +12,19 @@
  #include <kern/clock.h>
  #include <kern/kalloc.h>
  #include <kern/thread.h>
-@@ -152,9 +156,173 @@
- 
+@@ -154,8 +158,182 @@
  extern void sweet_tfa9890_probe(void);
  
++static int adsp_wait_chan;
++static void
++adsp_wait_ms(unsigned ms)
++{
++	uint64_t deadline;
++	clock_interval_to_deadline(ms, NSEC_PER_MSEC, &deadline);
++	(void)assert_wait_deadline(&adsp_wait_chan, THREAD_UNINT, deadline);
++	thread_block(THREAD_CONTINUE_NULL);
++}
++
 +extern vm_offset_t ml_io_map_wcomb(vm_offset_t phys_addr, vm_size_t size);
 +extern void ml_io_unmap(vm_offset_t addr, vm_size_t sz);
 +extern void flush_dcache64(addr64_t addr, unsigned count, int phys);
@@ -108,7 +117,7 @@
 +			found = true;
 +			break;
 +		}
-+		perf_wait_ms(500);
++		adsp_wait_ms(500);
 +	}
 +	if (!found || mdt_len < 0x34) {
 +		printf("SWEET ADSP: /private/var/fw/adsp/adsp.mdt missing\n");
@@ -166,7 +175,7 @@
 +	r = adsp_scm_call(2, 5, 1, 1, 0, 0, &r1);
 +	printf("SWEET ADSP: auth_and_reset -> %lld/%llx\n", r, r1);
 +	if (r == 0 && r1 == 0) {
-+		perf_wait_ms(1000);
++		adsp_wait_ms(1000);
 +		vm_offset_t smem = ml_io_map_wcomb(0x86000000ULL, PAGE_SIZE);
 +		if (smem) {
 +			volatile uint32_t *s = (volatile uint32_t *)smem;
