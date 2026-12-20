@@ -1,6 +1,6 @@
 --- a/bsd/dev/sweet_perf.c
 +++ b/bsd/dev/sweet_perf.c
-@@ -170,6 +170,433 @@
+@@ -170,6 +170,437 @@
  extern ppnum_t pmap_find_phys(pmap_t map, addr64_t va);
  extern int vnode_size(vnode_t vp, off_t *sizep, vfs_context_t ctx);
  
@@ -168,7 +168,7 @@
 +			    e.padding_data > e.size || (uint64_t)e.size > at - part.free_cached) {
 +				break;
 +			}
-+			uint64_t sub = (uint64_t)e.padding_header + e.size;
++			uint64_t sub = (uint64_t)e.size;
 +			if (at < sub) break;
 +			uint64_t data = (uint64_t)poff + (at - sub);
 +			if (data < (uint64_t)poff + part.free_cached ||
@@ -287,7 +287,7 @@
 +		for (uint32_t at = psz - cline; at >= part.free_cached && at < psz; ) {
 +			if (!adsp_smem_peek(poff + at, &e, sizeof(e)) || e.canary != ADSP_SMEM_CANARY || e.size > at - part.free_cached) break;
 +			printf(" c:%u(%u)", e.item, e.size - e.padding_data);
-+			uint64_t decr = (uint64_t)e.padding_header + e.size + cline;
++			uint64_t decr = (uint64_t)e.size + cline;
 +			if (at < decr) break;
 +			at = (uint32_t)(at - decr);
 +		}
@@ -340,6 +340,7 @@
 +	bool ver_ack = false;
 +	uint16_t apr_rcid = 0, apr_lcid = 0;
 +	uint32_t intents = 0;
++	int settle = -1;
 +	for (int t = 0; t < 250; t++) {
 +		if (tq == 0) tq = adsp_smem_item(ADSP_ITEM_GLINK_THEIR, &tq_sz);
 +		if (tq != 0 && tq_sz >= 8) {
@@ -406,7 +407,10 @@
 +				adsp_smem_peek(their_w_off, &w, 4);
 +			}
 +		}
-+		if (ver_ack && apr_rcid != 0 && intents > 0) break;
++		if (ver_ack && apr_rcid != 0 && intents > 0) {
++			if (settle < 0) settle = 10;
++			if (--settle == 0) break;
++		}
 +		if (!ver_ack && (t % 25) == 24) adsp_ipc_ring();
 +		adsp_wait_ms(20);
 +	}
@@ -434,7 +438,7 @@
  struct adsp_phdr {
  	uint32_t type, offset, vaddr, paddr, filesz, memsz, flags, align;
  };
-@@ -324,14 +751,7 @@
+@@ -324,14 +755,7 @@
  	__asm__ volatile("dsb sy" ::: "memory");
  	r = adsp_scm_call(2, 5, 1, 1, 0, 0, &r1);
  	printf("SWEET ADSP: auth_and_reset -> %lld/%llx\n", r, r1);
