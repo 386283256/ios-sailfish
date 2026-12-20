@@ -1,15 +1,16 @@
 --- a/pexpert/arm/pe_serial.c
 +++ b/pexpert/arm/pe_serial.c
-@@ -738,7 +738,8 @@
+@@ -738,7 +738,9 @@
  void sweet_fbcon_kick(bool force);
  void sweet_fbcon_flip(uint64_t pa, uint32_t stride);
  void sweet_fbcon_blank(bool blank);
  bool sweet_fbcon_dcs(uint8_t cmd, uint8_t param);
 +bool sweet_fbcon_dcs0(uint8_t cmd);
++uint32_t sweet_dsi_diag[6];
  
  static void
  fbcon_clear_row(uint32_t row)
-@@ -850,8 +851,9 @@
+@@ -850,8 +852,8 @@
   * 0x51 (ea8064tg, bl_ctrl_dcs, 1..255). False if the command never finished.
   */
 -bool
@@ -18,10 +19,9 @@
 +fbcon_dcs_tx(uint32_t w0, uint32_t w1, uint32_t len)
  {
  	volatile uint32_t *d = fbcon_dsi;
-+	static bool dsi_logged;
  
  	if (d == NULL) {
-@@ -866,28 +868,50 @@
+@@ -866,28 +868,51 @@
  		}
  		delay(500);
  	}
@@ -32,7 +32,7 @@
 +	uint32_t saved = d[0x03c / 4];
 +	uint32_t masks = d[0x110 / 4] & 0x2222aa02u;
 +	d[0x110 / 4] = masks | 1u;
-+	d[0x03c / 4] = (1u << 28);                      /* DMA_EMBED */
++	d[0x03c / 4] = saved | (1u << 28);              /* preserve bootloader bits + DMA_EMBED */
 +	d[0x15c / 4] = 0x30006u;                        /* CMD_DMA_TPG: pattern 3, FIFO mode, on */
 +	d[0x17c / 4] = w0;
 +	d[0x17c / 4] = w1;                              /* an even number of words */
@@ -48,11 +48,12 @@
  		}
  	}
 -	d[0x110 / 4] = d[0x110 / 4];                    /* clear the latched status bits */
-+	if (!dsi_logged) {
-+		dsi_logged = true;
-+		printf("SWEET DSI0: host=%#x dma=%#x trig=%#x irq=%#x ack=%#x done=%d\n",
-+		    d[0x004 / 4], saved, d[0x084 / 4], d[0x110 / 4], d[0x064 / 4], done);
-+	}
++	sweet_dsi_diag[0] = d[0x004 / 4];
++	sweet_dsi_diag[1] = saved;
++	sweet_dsi_diag[2] = d[0x084 / 4];
++	sweet_dsi_diag[3] = d[0x110 / 4];
++	sweet_dsi_diag[4] = d[0x064 / 4];
++	sweet_dsi_diag[5] = done ? 1u : 0u;
  	d[0x1ec / 4] = 1;                               /* reset the TPG FIFO */
  	__builtin_arm_dsb(DSB_SY);
  	d[0x1ec / 4] = 0;
@@ -67,7 +68,7 @@
 +bool
 +sweet_fbcon_dcs(uint8_t cmd, uint8_t param)
 +{
-+	return fbcon_dcs_tx(0xc0390002u, 0xffff0000u | ((uint32_t)param << 8) | cmd, 8u);
++	return fbcon_dcs_tx((1u << 31) | (0x15u << 16) | ((uint32_t)param << 8) | cmd, 0u, 4u);
 +}
 +
 +bool
@@ -79,17 +80,18 @@
  /*
 --- a/iokit/Kernel/arm/SweetFramebuffer.cpp
 +++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
-@@ -91,6 +91,9 @@
+@@ -91,6 +91,10 @@
  extern "C" void sweet_fbcon_flip(uint64_t pa, uint32_t stride);
  extern "C" void sweet_fbcon_blank(bool blank);
  extern "C" bool sweet_fbcon_dcs(uint8_t cmd, uint8_t param);
 +extern "C" bool sweet_fbcon_dcs0(uint8_t cmd);
++extern "C" uint32_t sweet_dsi_diag[6];
 +extern "C" volatile uint32_t sweet_display_blanked;
 +volatile uint32_t sweet_display_blanked;
  #include "../../../bsd/dev/sweet_gpu.h"
  extern "C" vm_offset_t ml_io_map_wcomb(vm_offset_t phys_addr, vm_size_t size);
  /* Read by bsd/dev/sweet_perf.c. */
-@@ -217,12 +220,18 @@
+@@ -217,12 +221,18 @@
  	void apply(uint32_t level);
  	void publish(uint32_t level);
  
@@ -108,7 +110,7 @@
  
  void
  AppleARMBacklight::publish(uint32_t level)
-@@ -249,8 +258,36 @@
+@@ -249,8 +259,36 @@
  	if (fWL == NULL || fFade == NULL || fWL->addEventSource(fFade) != kIOReturnSuccess) {
  		return false;
  	}
@@ -145,7 +147,7 @@
  	publish(fLevel);
  	registerService();
  	return true;
-@@ -261,6 +298,9 @@
+@@ -261,6 +299,12 @@
  	if (fKnown && level == fLevel) {
  		return;
  	}
@@ -155,7 +157,10 @@
  	bool ok = sweet_fbcon_dcs(0x51, (uint8_t)level);
  	if (!ok || !fKnown) {
  		IOLog("SWEET BL: panel level %u %s\n", level, ok ? "set" : "FAILED (no DSI command done)");
-@@ -286,6 +326,19 @@
++		IOLog("SWEET DSI0: host=%#x dma=%#x trig=%#x irq=%#x ack=%#x done=%u\n",
++		    sweet_dsi_diag[0], sweet_dsi_diag[1], sweet_dsi_diag[2],
++		    sweet_dsi_diag[3], sweet_dsi_diag[4], sweet_dsi_diag[5]);
+@@ -286,6 +330,19 @@
  	}
  }
  
@@ -175,7 +180,7 @@
  IOReturn
  AppleARMBacklight::setProperties(OSObject *properties)
  {
-@@ -687,7 +740,9 @@
+@@ -687,7 +744,9 @@
  		client->notify(SWEET_FB_NOTIFY_VSYNC, values, 6);
  	}
  	IOLockUnlock(fb->fLock);
@@ -186,7 +191,7 @@
  }
  
  void
-@@ -807,9 +862,24 @@
+@@ -807,9 +866,24 @@
  	}
  	fBlanked = !on;
 +	sweet_display_blanked = !on ? 1u : 0u;
