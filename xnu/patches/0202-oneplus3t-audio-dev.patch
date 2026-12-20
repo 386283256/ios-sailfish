@@ -1,6 +1,6 @@
 --- a/bsd/dev/sweet_perf.c
 +++ b/bsd/dev/sweet_perf.c
-@@ -37,9 +37,129 @@
+@@ -37,11 +37,131 @@
  #include <sys/param.h>
  #include <sys/systm.h>
  #include <sys/proc_internal.h>
@@ -130,6 +130,8 @@
 +	}
 +}
 +
+ extern struct processor *cpu_to_processor(int cpu);
+ extern struct processor *thread_bind(struct processor *processor);
 @@ -770,6 +890,7 @@
  void
  sweet_perf_init(void)
