@@ -91,7 +91,7 @@
  #include "../../../bsd/dev/sweet_gpu.h"
  extern "C" vm_offset_t ml_io_map_wcomb(vm_offset_t phys_addr, vm_size_t size);
  /* Read by bsd/dev/sweet_perf.c. */
-@@ -217,12 +221,18 @@
+@@ -217,12 +221,14 @@
  	void apply(uint32_t level);
  	void publish(uint32_t level);
  
@@ -103,51 +103,20 @@
  
  OSDefineMetaClassAndStructors(AppleARMBacklight, IOService);
 +static AppleARMBacklight *gBacklight;
-+
-+static const uint32_t sweet_bl_marketing[] = {
-+	5000, 16160, 37660, 66190, 100550, 140000, 184050, 232340, 284570, 340520, 400000,
-+};
  
  void
  AppleARMBacklight::publish(uint32_t level)
-@@ -249,8 +259,36 @@
+@@ -249,8 +255,9 @@
  	if (fWL == NULL || fFade == NULL || fWL->addEventSource(fFade) != kIOReturnSuccess) {
  		return false;
  	}
 +	gBacklight = this;
  	fLevel = SWEET_BL_MAX;
  	setProperty("backlight-control", true);
-+	OSDictionary *cal = OSDictionary::withCapacity(9);
-+	if (cal != NULL) {
-+		OSNumber *n;
-+		uint64_t fmin = (5000ULL << 16) / 1000, fmid = (140000ULL << 16) / 1000, fmax = (400000ULL << 16) / 1000;
-+		n = OSNumber::withNumber(fmin, 32); cal->setObject("lMinPanel", n); cal->setObject("lMinProduct", n); OSSafeReleaseNULL(n);
-+		n = OSNumber::withNumber(fmid, 32); cal->setObject("lMidPanel", n); cal->setObject("lMidProduct", n); OSSafeReleaseNULL(n);
-+		n = OSNumber::withNumber(fmax, 32); cal->setObject("lMaxPanel", n); cal->setObject("lMaxProduct", n); OSSafeReleaseNULL(n);
-+		n = OSNumber::withNumber(0ULL, 32); cal->setObject("current-for-max-backlight", n);
-+		cal->setObject("current-for-mid-backlight", n); cal->setObject("hardware-max-current-limit", n); OSSafeReleaseNULL(n);
-+		setProperty("backlight-calibration-parameters", cal);
-+		OSSafeReleaseNULL(cal);
-+	}
-+	uint32_t mkt[sizeof(sweet_bl_marketing) / sizeof(sweet_bl_marketing[0])];
-+	for (unsigned i = 0; i < sizeof(mkt) / sizeof(mkt[0]); i++) {
-+		mkt[i] = (uint32_t)(((uint64_t)sweet_bl_marketing[i] << 16) / 1000);
-+	}
-+	OSData *md = OSData::withBytes(mkt, sizeof(mkt));
-+	if (md != NULL) {
-+		setProperty("backlight-marketing-table", md);
-+		OSSafeReleaseNULL(md);
-+	}
-+	uint32_t zero = 0;
-+	OSData *zd = OSData::withBytes(&zero, sizeof(zero));
-+	if (zd != NULL) {
-+		setProperty("use-AAP", zd); setProperty("use-cabal", zd); setProperty("use-new-AAP-ramp", zd);
-+		OSSafeReleaseNULL(zd);
-+	}
  	publish(fLevel);
  	registerService();
  	return true;
-@@ -261,9 +299,15 @@
+@@ -261,9 +268,15 @@
  	if (fKnown && level == fLevel) {
  		return;
  	}
@@ -163,7 +132,7 @@
  	}
  	fKnown = true;
  	fLevel = level;
-@@ -286,6 +330,19 @@
+@@ -286,6 +299,19 @@
  	}
  }
  
@@ -183,7 +152,7 @@
  IOReturn
  AppleARMBacklight::setProperties(OSObject *properties)
  {
-@@ -687,7 +744,9 @@
+@@ -687,7 +713,9 @@
  		client->notify(SWEET_FB_NOTIFY_VSYNC, values, 6);
  	}
  	IOLockUnlock(fb->fLock);
@@ -194,7 +163,7 @@
  }
  
  void
-@@ -807,9 +866,24 @@
+@@ -807,9 +835,24 @@
  	}
  	fBlanked = !on;
 +	sweet_display_blanked = !on ? 1u : 0u;
