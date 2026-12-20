@@ -75,7 +75,7 @@
  static void
  adsp_smd_ring(void)
  {
-@@ -661,6 +670,223 @@
+@@ -661,6 +670,228 @@
  	*head = pos;
  }
  
@@ -93,12 +93,14 @@
 +		adsp_smem_poke(g_smd_rx_info + 12, rx_tail);
 +		adsp_smem_poke(g_smd_rx_info + 8, 0x00000100u);
 +		adsp_smd_ring();
-+		if (wait_tok != 0 && rhdr[0] >= 20u && rwords[3] == wait_tok && got != NULL && !(*got)) {
++		uint32_t hwords = (rwords[0] >> 4) & 0xfu;
++		if (hwords < 5u) hwords = 5u;
++		if (wait_tok != 0 && rhdr[0] >= hwords * 4u && rwords[3] == wait_tok && got != NULL && !(*got)) {
 +			*got = true;
 +			if (rsp_op) *rsp_op = rwords[4];
-+			if (rsp_w && max_w > 0) {
-+				uint32_t nw = MIN((plen - 20u) / 4u, max_w);
-+				if (nw > 0) memcpy(rsp_w, &rwords[5], nw * 4u);
++			if (rsp_w && max_w > 0 && plen > hwords * 4u) {
++				uint32_t nw = MIN((plen - hwords * 4u) / 4u, max_w);
++				if (nw > 0) memcpy(rsp_w, &rwords[hwords], nw * 4u);
 +			}
 +		}
 +		adsp_smem_peek(g_smd_rx_info, &rx, sizeof(rx));
@@ -228,7 +230,7 @@
 +	} __attribute__((packed)) afe_cfg = {
 +		0x1006u, 32u, 0u, 0u, 0u,
 +		0x0001020Cu, 0x0001020Du, 20u, 0u,
-+		1u, 16u, 1u, 2u, 1u, 48000u, 0u, 0u
++		1u, 16u, 1u, 1u, 1u, 48000u, 0u, 0u
 +	};
 +	bool f_ok = adsp_apr_rpc(4u, 0u, 0x000100EFu, &afe_cfg, sizeof(afe_cfg), &rsp_op, rw, 8u);
 +	uint32_t f_st = rw[1];
@@ -253,8 +255,10 @@
 +	printf("SWEET ADSP: ADM open ok=%d rsp=%#x st=%#x copp=%u\n", ao_ok ? 1 : 0, rsp_op, rw[0], copp);
 +	uint32_t asm_open[4] = { 0u, (16u << 16), 0x00010C68u, 0x00010DA5u };
 +	bool so_ok = adsp_apr_rpc(7u, 0x0101u, 0x00010DB3u, asm_open, sizeof(asm_open), &rsp_op, rw, 8u);
++	uint32_t so_st = rw[1];
 +	uint32_t adm_map[4] = { 0u, 1u, (1u << 16) | 1u, (uint32_t)copp };
 +	bool am_ok = adsp_apr_rpc(8u, 0u, 0x00010325u, adm_map, sizeof(adm_map), &rsp_op, rw, 8u);
++	uint32_t am_st = rw[1];
 +	struct {
 +		uint32_t blk_sz;
 +		uint16_t ch, bits;
@@ -265,6 +269,7 @@
 +		20u, 2u, 16u, 48000u, 1u, 0u, {1,2,0,0,0,0,0,0}
 +	};
 +	bool af_ok = adsp_apr_rpc(7u, 0x0101u, 0x00010D98u, &asm_fmt, sizeof(asm_fmt), &rsp_op, rw, 8u);
++	uint32_t af_st = rw[1];
 +	if (kmem_alloc_contig(kernel_map, &g_dma_va, ADSP_DMA_SLOTS * ADSP_DMA_BYTES, PAGE_MASK,
 +	    0, 0, KMA_DATA | KMA_ZERO, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
 +		printf("SWEET ADSP: dma alloc failed\n");
@@ -281,8 +286,8 @@
 +	g_asm_mmap = rw[0];
 +	uint32_t run_cmd[3] = { 0u, 0u, 0u };
 +	bool rn_ok = adsp_apr_rpc(7u, 0x0101u, 0x00010DAAu, run_cmd, sizeof(run_cmd), &rsp_op, rw, 8u);
-+	printf("SWEET ADSP: audio pipeline ready ao=%d so=%d am=%d af=%d mm=%d rn=%d copp=%u mmap=%#x\n",
-+	    ao_ok ? 1 : 0, so_ok ? 1 : 0, am_ok ? 1 : 0, af_ok ? 1 : 0, mm_ok ? 1 : 0, rn_ok ? 1 : 0, copp, g_asm_mmap);
++	printf("SWEET ADSP: audio pipeline ready ao=%d so=%d(%#x) am=%d(%#x) af=%d(%#x) mm=%d rn=%d(%#x) copp=%u mmap=%#x\n",
++	    ao_ok ? 1 : 0, so_ok ? 1 : 0, so_st, am_ok ? 1 : 0, am_st, af_ok ? 1 : 0, af_st, mm_ok ? 1 : 0, rn_ok ? 1 : 0, rw[1], copp, g_asm_mmap);
 +	for (uint32_t s = 0; s < 10u; s++) {
 +		int16_t *p = (int16_t *)(g_dma_va + (uint64_t)s * ADSP_DMA_BYTES);
 +		for (uint32_t i = 0; i < ADSP_DMA_BYTES / 4u; i++) {
@@ -299,7 +304,7 @@
  static void
  adsp_smd_apr_bringup(void)
  {
-@@ -743,6 +969,14 @@
+@@ -743,6 +974,14 @@
  			printf("SWEET ADSP: APR RSP len=%u opcode=%#x tok=%#x w0=%#x w1=%#x w2=%#x\n",
  			    rhdr[0], rwords[4], rwords[3], rwords[5], rwords[6], rwords[7]);
  			got = true;
