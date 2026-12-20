@@ -1,9 +1,10 @@
 --- a/bsd/dev/sweet_perf.c
 +++ b/bsd/dev/sweet_perf.c
-@@ -170,6 +170,388 @@
+@@ -170,6 +170,389 @@
  extern ppnum_t pmap_find_phys(pmap_t map, addr64_t va);
  extern int vnode_size(vnode_t vp, off_t *sizep, vfs_context_t ctx);
  
++extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
 +#define ADSP_SMEM_PA          0x86000000ULL
 +#define ADSP_SMEM_SIZE        0x00200000u
 +#define ADSP_IPC_PA           0x09820000ULL
@@ -389,7 +390,7 @@
  struct adsp_phdr {
  	uint32_t type, offset, vaddr, paddr, filesz, memsz, flags, align;
  };
-@@ -324,14 +706,7 @@
+@@ -324,14 +707,7 @@
  	__asm__ volatile("dsb sy" ::: "memory");
  	r = adsp_scm_call(2, 5, 1, 1, 0, 0, &r1);
  	printf("SWEET ADSP: auth_and_reset -> %lld/%llx\n", r, r1);
