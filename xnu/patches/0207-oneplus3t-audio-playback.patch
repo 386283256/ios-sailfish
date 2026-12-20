@@ -75,7 +75,7 @@
  static void
  adsp_smd_ring(void)
  {
-@@ -661,6 +670,219 @@
+@@ -661,6 +670,223 @@
  	*head = pos;
  }
  
@@ -112,9 +112,9 @@
 +	uint32_t total = 20u + plen;
 +	uint32_t smd_hdr[5] = { total, 0u, 0u, 0u, 0u };
 +	struct adsp_apr_hdr apr = {
-+		.hdr_field = 0x0050u, .pkt_size = (uint16_t)total,
-+		.src_svc = (dst_svc == 7u) ? 7u : 8u, .src_domain = 5u,
-+		.src_port = (dst_svc == 7u) ? 0x0101u : 0u,
++		.hdr_field = 0x0250u, .pkt_size = (uint16_t)total,
++		.src_svc = dst_svc, .src_domain = 5u,
++		.src_port = dst_port,
 +		.dest_svc = dst_svc, .dest_domain = 4u, .dest_port = dst_port,
 +		.token = tok, .opcode = opcode,
 +	};
@@ -210,11 +210,12 @@
 +		uint16_t attri, root;
 +		uint32_t enable;
 +	} __attribute__((packed)) afe_clk = {
-+		0x1006u, 36u, 0u, 0u, 0u,
-+		0x0001028Fu, 0x00010290u, 24u, 0u,
++		0x1006u, 32u, 0u, 0u, 0u,
++		0x0001028Fu, 0x00010290u, 20u, 0u,
 +		1u, 0x106u, 1536000u, 1u, 0u, 1u
 +	};
 +	bool c_ok = adsp_apr_rpc(4u, 0u, 0x000100EFu, &afe_clk, sizeof(afe_clk), &rsp_op, rw, 8u);
++	uint32_t c_st = rw[1];
 +	struct {
 +		uint16_t port_id, payload_size;
 +		uint32_t addr_lsw, addr_msw, mmap_handle;
@@ -230,9 +231,11 @@
 +		1u, 16u, 1u, 2u, 1u, 48000u, 0u, 0u
 +	};
 +	bool f_ok = adsp_apr_rpc(4u, 0u, 0x000100EFu, &afe_cfg, sizeof(afe_cfg), &rsp_op, rw, 8u);
++	uint32_t f_st = rw[1];
 +	uint32_t afe_start = 0x1006u;
 +	bool s_ok = adsp_apr_rpc(4u, 0u, 0x000100E5u, &afe_start, 4u, &rsp_op, rw, 8u);
-+	printf("SWEET ADSP: AFE clk=%d cfg=%d start=%d\n", c_ok ? 1 : 0, f_ok ? 1 : 0, s_ok ? 1 : 0);
++	printf("SWEET ADSP: AFE clk=%d(%#x) cfg=%d(%#x) start=%d(%#x)\n",
++	    c_ok ? 1 : 0, c_st, f_ok ? 1 : 0, f_st, s_ok ? 1 : 0, rw[1]);
 +	sweet_tfa9890_enable();
 +
 +	struct {
@@ -247,6 +250,7 @@
 +	bzero(rw, sizeof(rw));
 +	bool ao_ok = adsp_apr_rpc(8u, 0u, 0x00010326u, &adm_open, sizeof(adm_open), &rsp_op, rw, 8u);
 +	uint16_t copp = (uint16_t)(rw[1] & 0xffffu);
++	printf("SWEET ADSP: ADM open ok=%d rsp=%#x st=%#x copp=%u\n", ao_ok ? 1 : 0, rsp_op, rw[0], copp);
 +	uint32_t asm_open[4] = { 0u, (16u << 16), 0x00010C68u, 0x00010DA5u };
 +	bool so_ok = adsp_apr_rpc(7u, 0x0101u, 0x00010DB3u, asm_open, sizeof(asm_open), &rsp_op, rw, 8u);
 +	uint32_t adm_map[4] = { 0u, 1u, (1u << 16) | 1u, (uint32_t)copp };
@@ -295,7 +299,7 @@
  static void
  adsp_smd_apr_bringup(void)
  {
-@@ -743,6 +965,14 @@
+@@ -743,6 +969,14 @@
  			printf("SWEET ADSP: APR RSP len=%u opcode=%#x tok=%#x w0=%#x w1=%#x w2=%#x\n",
  			    rhdr[0], rwords[4], rwords[3], rwords[5], rwords[6], rwords[7]);
  			got = true;
