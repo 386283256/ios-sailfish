@@ -12,7 +12,7 @@
  #include <kern/clock.h>
  #include <kern/kalloc.h>
  #include <kern/thread.h>
-@@ -154,8 +158,183 @@
+@@ -154,8 +158,179 @@
  extern void sweet_tfa9890_probe(void);
  
 +static int adsp_wait_chan;
@@ -26,7 +26,6 @@
 +}
 +
 +extern vm_offset_t ml_io_map_wcomb(vm_offset_t phys_addr, vm_size_t size);
-+extern void ml_io_unmap(vm_offset_t addr, vm_size_t sz);
 +extern void flush_dcache64(addr64_t addr, unsigned count, int phys);
 +extern ppnum_t pmap_find_phys(pmap_t map, addr64_t va);
 +extern int vnode_size(vnode_t vp, off_t *sizep, vfs_context_t ctx);
@@ -167,12 +166,10 @@
 +		size_t got = 0;
 +		if (!adsp_read_file(segpath, (void *)(dst + (ph->paddr - lo)), ph->filesz, &got)) {
 +			printf("SWEET ADSP: failed reading %s\n", segpath);
-+			ml_io_unmap(dst, size);
 +			return;
 +		}
 +	}
 +	__asm__ volatile("dsb sy" ::: "memory");
-+	ml_io_unmap(dst, size);
 +	r = adsp_scm_call(2, 5, 1, 1, 0, 0, &r1);
 +	printf("SWEET ADSP: auth_and_reset -> %lld/%llx\n", r, r1);
 +	if (r == 0 && r1 == 0) {
@@ -181,7 +178,6 @@
 +		if (smem) {
 +			volatile uint32_t *s = (volatile uint32_t *)smem;
 +			printf("SWEET ADSP: smem hdr=%#x %#x %#x %#x\n", s[0], s[1], s[2], s[3]);
-+			ml_io_unmap(smem, PAGE_SIZE);
 +		}
 +	}
 +}
