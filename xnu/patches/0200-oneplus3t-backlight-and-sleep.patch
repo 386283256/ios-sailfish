@@ -9,31 +9,34 @@
  
  static void
  fbcon_clear_row(uint32_t row)
-@@ -850,8 +851,8 @@
+@@ -850,8 +851,9 @@
   * 0x51 (ea8064tg, bl_ctrl_dcs, 1..255). False if the command never finished.
   */
 -bool
 -sweet_fbcon_dcs(uint8_t cmd, uint8_t param)
 +static bool
-+fbcon_dcs_word(uint32_t word)
++fbcon_dcs_tx(uint32_t w0, uint32_t w1, uint32_t len)
  {
  	volatile uint32_t *d = fbcon_dsi;
++	static bool dsi_logged;
  
  	if (d == NULL) {
-@@ -866,28 +867,45 @@
+@@ -866,28 +868,50 @@
  		}
  		delay(500);
  	}
 -	d[0x15c / 4] = 3u << 16 | 1u << 2 | 1u << 1;   /* CMD_DMA_TPG: pattern 3, FIFO mode, on */
 -	d[0x17c / 4] = 1u << 31 | 0x15u << 16 | (uint32_t)param << 8 | cmd;    /* last | DCS_WRITE1 */
+-	d[0x17c / 4] = 0;                               /* an even number of words */
+-	d[0x04c / 4] = 4;                               /* DMA_LEN */
 +	uint32_t saved = d[0x03c / 4];
 +	uint32_t masks = d[0x110 / 4] & 0x2222aa02u;
 +	d[0x110 / 4] = masks | 1u;
 +	d[0x03c / 4] = (1u << 28);                      /* DMA_EMBED */
 +	d[0x15c / 4] = 0x30006u;                        /* CMD_DMA_TPG: pattern 3, FIFO mode, on */
-+	d[0x17c / 4] = word;
- 	d[0x17c / 4] = 0;                               /* an even number of words */
- 	d[0x04c / 4] = 4;                               /* DMA_LEN */
++	d[0x17c / 4] = w0;
++	d[0x17c / 4] = w1;                              /* an even number of words */
++	d[0x04c / 4] = len;                             /* DMA_LEN */
  	__builtin_arm_dsb(DSB_SY);
  	d[0x090 / 4] = 1;                               /* TRIG_DMA */
  	__builtin_arm_dsb(DSB_SY);
@@ -45,6 +48,11 @@
  		}
  	}
 -	d[0x110 / 4] = d[0x110 / 4];                    /* clear the latched status bits */
++	if (!dsi_logged) {
++		dsi_logged = true;
++		printf("SWEET DSI0: host=%#x dma=%#x trig=%#x irq=%#x ack=%#x done=%d\n",
++		    d[0x004 / 4], saved, d[0x084 / 4], d[0x110 / 4], d[0x064 / 4], done);
++	}
  	d[0x1ec / 4] = 1;                               /* reset the TPG FIFO */
  	__builtin_arm_dsb(DSB_SY);
  	d[0x1ec / 4] = 0;
@@ -59,13 +67,13 @@
 +bool
 +sweet_fbcon_dcs(uint8_t cmd, uint8_t param)
 +{
-+	return fbcon_dcs_word((1u << 31) | (0x15u << 16) | ((uint32_t)param << 8) | cmd);
++	return fbcon_dcs_tx(0xc0390002u, 0xffff0000u | ((uint32_t)param << 8) | cmd, 8u);
 +}
 +
 +bool
 +sweet_fbcon_dcs0(uint8_t cmd)
 +{
-+	return fbcon_dcs_word((1u << 31) | (0x05u << 16) | cmd);
++	return fbcon_dcs_tx((1u << 31) | (0x05u << 16) | cmd, 0u, 4u);
 +}
  
  /*
