@@ -1,16 +1,12 @@
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -452,14 +452,32 @@
+@@ -452,14 +452,28 @@
   * failure SIGKILLs the spawner: launchd, 0182d), e.g. sweetdeny=coreduetd,Widget
   * to see what background daemons cost without editing launchd.plist.
   */
 +static const char *const sweet_default_deny[] = {
 +	"PosterExtension", "ExtragalacticPoster", "PhotosPosterProvider",
 +	"AegirPoster", "WeatherPoster", "CollectionsPoster", "Widget",
-+	"driverkitd", "mobileassetd", "chronod", "amsengagementd",
-+	"syncdefaultsd", "parsecd", "destinationd", "embeddedspeech",
-+	"geod", "locationd", "homed", "financed", "mmaintenanced",
-+	"CMFSyncAgent",
 +};
 +
  static bool
