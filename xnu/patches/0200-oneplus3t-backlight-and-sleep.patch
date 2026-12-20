@@ -147,7 +147,7 @@
  	publish(fLevel);
  	registerService();
  	return true;
-@@ -261,6 +299,12 @@
+@@ -261,9 +299,15 @@
  	if (fKnown && level == fLevel) {
  		return;
  	}
@@ -160,6 +160,9 @@
 +		IOLog("SWEET DSI0: host=%#x dma=%#x trig=%#x irq=%#x ack=%#x done=%u\n",
 +		    sweet_dsi_diag[0], sweet_dsi_diag[1], sweet_dsi_diag[2],
 +		    sweet_dsi_diag[3], sweet_dsi_diag[4], sweet_dsi_diag[5]);
+ 	}
+ 	fKnown = true;
+ 	fLevel = level;
 @@ -286,6 +330,19 @@
  	}
  }
