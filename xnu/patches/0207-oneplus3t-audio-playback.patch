@@ -78,7 +78,7 @@
  static void
  adsp_smd_ring(void)
  {
-@@ -661,6 +670,231 @@
+@@ -661,6 +670,238 @@
  	*head = pos;
  }
  
@@ -185,10 +185,16 @@
 +		uint32_t room = (ADSP_DMA_BYTES / 4u) - g_dma_fill;
 +		uint32_t take = MIN(left, room);
 +		int16_t *dst = (int16_t *)(g_dma_va + (uint64_t)g_dma_slot * ADSP_DMA_BYTES) + g_dma_fill * 2u;
-+		if (sweet_audio_vol_muted) {
++		if (sweet_audio_vol_muted || sweet_audio_vol_below >= 60u) {
 +			bzero(dst, take * 4u);
-+		} else {
++		} else if (sweet_audio_vol_below == 0u) {
 +			memcpy(dst, frames + off * 2u, take * 4u);
++		} else {
++			int32_t gain = (int32_t)(60u - sweet_audio_vol_below);
++			const int16_t *src = frames + off * 2u;
++			for (uint32_t k = 0; k < take * 2u; k++) {
++				dst[k] = (int16_t)(((int32_t)src[k] * gain) / 60);
++			}
 +		}
 +		g_dma_fill += take;
 +		off += take;
@@ -275,7 +281,7 @@
 +	bool af_ok = adsp_apr_rpc(7u, 0x0101u, 0x00010D98u, &asm_fmt, sizeof(asm_fmt), &rsp_op, rw, 8u);
 +	uint32_t af_st = rw[1];
 +	if (kmem_alloc_contig(kernel_map, &g_dma_va, ADSP_DMA_SLOTS * ADSP_DMA_BYTES, PAGE_MASK,
-+	    0x3FFFFu, 0, KMA_DATA | KMA_ZERO, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
++	    0, 0, KMA_DATA | KMA_ZERO, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
 +		printf("SWEET ADSP: dma alloc failed\n");
 +		return;
 +	}
@@ -292,7 +298,7 @@
 +	bool rn_ok = adsp_apr_rpc(7u, 0x0101u, 0x00010DAAu, run_cmd, sizeof(run_cmd), &rsp_op, rw, 8u);
 +	printf("SWEET ADSP: audio pipeline ready ao=%d so=%d(%#x) am=%d(%#x) af=%d(%#x) mm=%d rn=%d(%#x) copp=%u mmap=%#x pa=%#llx\n",
 +	    ao_ok ? 1 : 0, so_ok ? 1 : 0, so_st, am_ok ? 1 : 0, am_st, af_ok ? 1 : 0, af_st, mm_ok ? 1 : 0, rn_ok ? 1 : 0, rw[1], copp, g_asm_mmap, g_dma_pa);
-+	if (!tfa_locked || !ao_ok || !so_ok || !am_ok || !af_ok || !mm_ok || !rn_ok || g_asm_mmap == 0 || g_dma_pa >= 0x100000000ULL) return;
++	if (!tfa_locked || !ao_ok || !so_ok || !am_ok || !af_ok || !mm_ok || !rn_ok || g_asm_mmap == 0) return;
 +	adsp_wait_ms(2000);
 +	for (uint32_t s = 0; s < 10u; s++) {
 +		int16_t *p = (int16_t *)(g_dma_va + (uint64_t)s * ADSP_DMA_BYTES);
@@ -302,6 +308,7 @@
 +			p[i * 2u + 1u] = v;
 +		}
 +		adsp_audio_submit_slot(s);
++		adsp_wait_ms(15);
 +	}
 +	g_dma_slot = 10u;
 +	sweet_audio_set_sink("q6asm", adsp_audio_sink);
@@ -310,7 +317,7 @@
  static void
  adsp_smd_apr_bringup(void)
  {
-@@ -743,6 +977,14 @@
+@@ -743,6 +984,14 @@
  			printf("SWEET ADSP: APR RSP len=%u opcode=%#x tok=%#x w0=%#x w1=%#x w2=%#x\n",
  			    rhdr[0], rwords[4], rwords[3], rwords[5], rwords[6], rwords[7]);
  			got = true;
