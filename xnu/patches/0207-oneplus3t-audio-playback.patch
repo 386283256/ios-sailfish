@@ -78,7 +78,7 @@
  static void
  adsp_smd_ring(void)
  {
-@@ -661,6 +670,238 @@
+@@ -661,6 +670,241 @@
  	*head = pos;
  }
  
@@ -155,7 +155,7 @@
 +	return false;
 +}
 +
-+#define ADSP_DMA_SLOTS 16u
++#define ADSP_DMA_SLOTS 8u
 +#define ADSP_DMA_BYTES 4096u
 +static vm_offset_t g_dma_va;
 +static uint64_t g_dma_pa;
@@ -165,9 +165,9 @@
 +adsp_audio_submit_slot(uint32_t slot)
 +{
 +	uint64_t pa = g_dma_pa + (uint64_t)slot * ADSP_DMA_BYTES;
-+	flush_dcache64((addr64_t)pa, ADSP_DMA_BYTES, TRUE);
++	__asm__ volatile("dsb sy" ::: "memory");
 +	uint32_t w[8] = {
-+		(uint32_t)pa, (uint32_t)(pa >> 32), g_asm_mmap, ADSP_DMA_BYTES,
++		(uint32_t)pa, 0u, g_asm_mmap, ADSP_DMA_BYTES,
 +		g_asm_seq++, 0u, 0u, 0u
 +	};
 +	adsp_apr_tx(7u, 0x0101u, 0x00010DABu, g_asm_seq, w, sizeof(w));
@@ -280,15 +280,18 @@
 +	};
 +	bool af_ok = adsp_apr_rpc(7u, 0x0101u, 0x00010D98u, &asm_fmt, sizeof(asm_fmt), &rsp_op, rw, 8u);
 +	uint32_t af_st = rw[1];
-+	if (kmem_alloc_contig(kernel_map, &g_dma_va, ADSP_DMA_SLOTS * ADSP_DMA_BYTES, PAGE_MASK,
-+	    0, 0, KMA_DATA | KMA_ZERO, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
-+		printf("SWEET ADSP: dma alloc failed\n");
++	uint32_t smem_off = adsp_smem_alloc_item(499u, ADSP_DMA_SLOTS * ADSP_DMA_BYTES + 4096u);
++	if (smem_off == 0) {
++		printf("SWEET ADSP: smem dma alloc failed\n");
 +		return;
 +	}
-+	g_dma_pa = ptoa_64(pmap_find_phys(kernel_pmap, g_dma_va));
++	uint32_t aligned_off = (smem_off + 4095u) & ~4095u;
++	g_dma_va = (vm_offset_t)(adsp_smem + aligned_off);
++	g_dma_pa = ADSP_SMEM_PA + (uint64_t)aligned_off;
++	bzero((void *)g_dma_va, ADSP_DMA_SLOTS * ADSP_DMA_BYTES);
 +	uint32_t mmap_req[5] = {
 +		3u | (1u << 16), 0u,
-+		(uint32_t)g_dma_pa, (uint32_t)(g_dma_pa >> 32),
++		(uint32_t)g_dma_pa, 0u,
 +		ADSP_DMA_SLOTS * ADSP_DMA_BYTES
 +	};
 +	bzero(rw, sizeof(rw));
@@ -300,7 +303,7 @@
 +	    ao_ok ? 1 : 0, so_ok ? 1 : 0, so_st, am_ok ? 1 : 0, am_st, af_ok ? 1 : 0, af_st, mm_ok ? 1 : 0, rn_ok ? 1 : 0, rw[1], copp, g_asm_mmap, g_dma_pa);
 +	if (!tfa_locked || !ao_ok || !so_ok || !am_ok || !af_ok || !mm_ok || !rn_ok || g_asm_mmap == 0) return;
 +	adsp_wait_ms(2000);
-+	for (uint32_t s = 0; s < 10u; s++) {
++	for (uint32_t s = 0; s < ADSP_DMA_SLOTS; s++) {
 +		int16_t *p = (int16_t *)(g_dma_va + (uint64_t)s * ADSP_DMA_BYTES);
 +		for (uint32_t i = 0; i < ADSP_DMA_BYTES / 4u; i++) {
 +			int16_t v = ((i % 109u) < 54u) ? 2500 : -2500;
@@ -310,14 +313,14 @@
 +		adsp_audio_submit_slot(s);
 +		adsp_wait_ms(15);
 +	}
-+	g_dma_slot = 10u;
++	g_dma_slot = 0u;
 +	sweet_audio_set_sink("q6asm", adsp_audio_sink);
 +}
 +
  static void
  adsp_smd_apr_bringup(void)
  {
-@@ -743,6 +984,14 @@
+@@ -743,6 +987,14 @@
  			printf("SWEET ADSP: APR RSP len=%u opcode=%#x tok=%#x w0=%#x w1=%#x w2=%#x\n",
  			    rhdr[0], rwords[4], rwords[3], rwords[5], rwords[6], rwords[7]);
  			got = true;
