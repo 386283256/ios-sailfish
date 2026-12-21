@@ -1,6 +1,6 @@
 --- a/bsd/dev/sweet_touch.c
 +++ b/bsd/dev/sweet_touch.c
-@@ -428,6 +428,42 @@
+@@ -428,6 +428,45 @@
  	} else {
  		printf("SWEET TFA9890: I2C probe failed\n");
  	}
@@ -23,23 +23,26 @@
 +	}
 +}
 +
-+void
++bool
 +sweet_tfa9890_enable(void)
 +{
 +	vm_offset_t base = ml_io_map(0x07577000, 0x1000);
 +	if (!base) {
 +		printf("SWEET TFA9890: enable map failed\n");
-+		return;
++		return false;
 +	}
-+	bool ok = op3_tfa_wr(base, 0x04, 0x888bu) &&
++	bool ok = op3_tfa_wr(base, 0x09, 0x824cu);
++	delay(10000);
++	ok = ok && op3_tfa_wr(base, 0x04, 0x888bu) &&
 +	    op3_tfa_wr(base, 0x06, 0x0010u) &&
 +	    op3_tfa_wr(base, 0x09, 0x8278u);
-+	delay(20000);
++	delay(40000);
 +	uint16_t sts = 0, sys = 0, aud = 0;
 +	op3_tfa_rd(base, 0x00, &sts);
 +	op3_tfa_rd(base, 0x09, &sys);
 +	op3_tfa_rd(base, 0x06, &aud);
 +	printf("SWEET TFA9890: enabled ok=%d status=%#x sys=%#x aud=%#x\n", ok ? 1 : 0, sts, sys, aud);
++	return (sts & (1u << 1)) != 0;
 +}
 +
  static int
@@ -58,7 +61,7 @@
  
  extern void sweet_tfa9890_probe(void);
 +extern void sweet_mi2s_pinmux(void);
-+extern void sweet_tfa9890_enable(void);
++extern bool sweet_tfa9890_enable(void);
  
  static int adsp_wait_chan;
  static void
@@ -75,7 +78,7 @@
  static void
  adsp_smd_ring(void)
  {
-@@ -661,6 +670,232 @@
+@@ -661,6 +670,231 @@
  	*head = pos;
  }
  
@@ -206,18 +209,18 @@
 +	sweet_mi2s_pinmux();
 +	uint32_t rsp_op = 0, rw[8] = {0};
 +	struct {
-+		uint16_t port_id, payload_size;
-+		uint32_t addr_lsw, addr_msw, mmap_handle;
++		uint32_t payload_size, addr_lsw, addr_msw, mmap_handle;
 +		uint32_t mod_id, param_id;
 +		uint16_t param_size, reserved;
-+		uint32_t minor, clk_val1, clk_val2;
-+		uint16_t clk_src, clk_root, clk_set_mode, res2;
++		uint32_t minor, clk_id, freq;
++		uint16_t attri, root;
++		uint32_t enable;
 +	} __attribute__((packed)) afe_clk = {
-+		0x1006u, 32u, 0u, 0u, 0u,
-+		0x0001020Cu, 0x00010238u, 20u, 0u,
-+		1u, 1536000u, 0u, 1u, 0u, 1u, 0u
++		32u, 0u, 0u, 0u,
++		0x0001028Fu, 0x00010290u, 20u, 0u,
++		1u, 0x106u, 1536000u, 1u, 0u, 1u
 +	};
-+	bool c_ok = adsp_apr_rpc(4u, 0u, 0x000100EFu, &afe_clk, sizeof(afe_clk), &rsp_op, rw, 8u);
++	bool c_ok = adsp_apr_rpc(4u, 0u, 0x000100F3u, &afe_clk, sizeof(afe_clk), &rsp_op, rw, 8u);
 +	uint32_t c_st = rw[1];
 +	struct {
 +		uint16_t port_id, payload_size;
@@ -239,7 +242,7 @@
 +	bool s_ok = adsp_apr_rpc(4u, 0u, 0x000100E5u, &afe_start, 4u, &rsp_op, rw, 8u);
 +	printf("SWEET ADSP: AFE clk=%d(%#x) cfg=%d(%#x) start=%d(%#x)\n",
 +	    c_ok ? 1 : 0, c_st, f_ok ? 1 : 0, f_st, s_ok ? 1 : 0, rw[1]);
-+	sweet_tfa9890_enable();
++	bool tfa_locked = sweet_tfa9890_enable();
 +
 +	struct {
 +		uint16_t flags, mode, ep1, ep2;
@@ -272,7 +275,7 @@
 +	bool af_ok = adsp_apr_rpc(7u, 0x0101u, 0x00010D98u, &asm_fmt, sizeof(asm_fmt), &rsp_op, rw, 8u);
 +	uint32_t af_st = rw[1];
 +	if (kmem_alloc_contig(kernel_map, &g_dma_va, ADSP_DMA_SLOTS * ADSP_DMA_BYTES, PAGE_MASK,
-+	    0xFFFFFu, 0, KMA_DATA | KMA_ZERO, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
++	    0x3FFFFu, 0, KMA_DATA | KMA_ZERO, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
 +		printf("SWEET ADSP: dma alloc failed\n");
 +		return;
 +	}
@@ -289,8 +292,7 @@
 +	bool rn_ok = adsp_apr_rpc(7u, 0x0101u, 0x00010DAAu, run_cmd, sizeof(run_cmd), &rsp_op, rw, 8u);
 +	printf("SWEET ADSP: audio pipeline ready ao=%d so=%d(%#x) am=%d(%#x) af=%d(%#x) mm=%d rn=%d(%#x) copp=%u mmap=%#x pa=%#llx\n",
 +	    ao_ok ? 1 : 0, so_ok ? 1 : 0, so_st, am_ok ? 1 : 0, am_st, af_ok ? 1 : 0, af_st, mm_ok ? 1 : 0, rn_ok ? 1 : 0, rw[1], copp, g_asm_mmap, g_dma_pa);
-+	return;
-+	if (!ao_ok || !so_ok || !am_ok || !af_ok || !mm_ok || !rn_ok || g_asm_mmap == 0) return;
++	if (!tfa_locked || !ao_ok || !so_ok || !am_ok || !af_ok || !mm_ok || !rn_ok || g_asm_mmap == 0 || g_dma_pa >= 0x100000000ULL) return;
 +	adsp_wait_ms(2000);
 +	for (uint32_t s = 0; s < 10u; s++) {
 +		int16_t *p = (int16_t *)(g_dma_va + (uint64_t)s * ADSP_DMA_BYTES);
@@ -308,7 +310,7 @@
  static void
  adsp_smd_apr_bringup(void)
  {
-@@ -743,6 +978,14 @@
+@@ -743,6 +977,14 @@
  			printf("SWEET ADSP: APR RSP len=%u opcode=%#x tok=%#x w0=%#x w1=%#x w2=%#x\n",
  			    rhdr[0], rwords[4], rwords[3], rwords[5], rwords[6], rwords[7]);
  			got = true;
