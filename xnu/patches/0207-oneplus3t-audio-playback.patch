@@ -65,7 +65,7 @@
  
  static int adsp_wait_chan;
  static void
-@@ -626,6 +629,12 @@
+@@ -626,6 +629,22 @@
  	uint32_t token, opcode;
  };
  
@@ -75,10 +75,20 @@
 +static uint32_t g_apr_tok = 0x2000u, g_asm_mmap, g_asm_seq = 1u, g_last_hwords;
 +static bool g_smd_ready;
 +
++/* OP3T low-bank DRAM. XNU starts at 4 GiB, WLAN uses 0xa0000000..0xa03fffff.
++ * Reserve 32 KiB here for ASM only. Do not consume firmware SMEM items. */
++#define ADSP_DMA_PA 0xa1000000u
++#define ADSP_DMA_SLOTS 8u
++#define ADSP_DMA_BYTES 4096u
++static vm_offset_t g_dma_va;
++static uint32_t g_dma_slot, g_dma_fill, g_dma_pending[ADSP_DMA_SLOTS];
++static uint32_t g_dma_done, g_dma_errors;
++static LCK_MTX_DECLARE(adsp_pcm_lock, &adsp_smd_lck_grp);
++
  static void
  adsp_smd_ring(void)
  {
-@@ -661,6 +670,241 @@
+@@ -661,6 +680,286 @@
  	*head = pos;
  }
  
@@ -88,8 +98,11 @@
 +	struct adsp_smd_ch_info rx;
 +	adsp_smem_peek(g_smd_rx_info, &rx, sizeof(rx));
 +	while (rx.tail != rx.head && rx.tail < g_smd_hsz && rx.head < g_smd_hsz) {
++		uint32_t avail = (rx.head + g_smd_hsz - rx.tail) % g_smd_hsz;
++		if (avail < 20u) break;
 +		uint32_t rhdr[5] = {0}, rx_tail = rx.tail;
 +		adsp_smd_rd_fifo(g_smd_rx_fifo, g_smd_hsz, &rx_tail, rhdr, sizeof(rhdr));
++		if (rhdr[0] > avail - 20u) break;
 +		uint32_t plen = MIN(rhdr[0], 128u), rwords[32] = {0};
 +		if (plen > 0) adsp_smd_rd_fifo(g_smd_rx_fifo, g_smd_hsz, &rx_tail, rwords, plen);
 +		if (rhdr[0] > plen) rx_tail = (rx_tail + (rhdr[0] - plen)) % g_smd_hsz;
@@ -98,7 +111,17 @@
 +		adsp_smd_ring();
 +		uint32_t hwords = (rwords[0] >> 4) & 0xfu;
 +		if (hwords < 5u) hwords = 5u;
-+		if (wait_tok != 0 && rhdr[0] >= hwords * 4u && rwords[3] == wait_tok && got != NULL && !(*got)) {
++		if (rwords[4] == 0x00010D99u && plen >= (hwords + 4u) * 4u) {
++			const uint32_t *w = &rwords[hwords];
++			uint32_t slot = (w[0] - ADSP_DMA_PA) / ADSP_DMA_BYTES;
++			if (slot < ADSP_DMA_SLOTS && w[0] == ADSP_DMA_PA + slot * ADSP_DMA_BYTES &&
++			    w[1] == 0 && w[2] == g_asm_mmap && rwords[3] != 0 && g_dma_pending[slot] == rwords[3]) {
++				g_dma_pending[slot] = 0;
++				if (w[3]) g_dma_errors++;
++				else g_dma_done++;
++			}
++		}
++		if (wait_tok != 0 && plen >= hwords * 4u && rwords[3] == wait_tok && got != NULL && !(*got)) {
 +			*got = true;
 +			g_last_hwords = hwords;
 +			if (rsp_op) *rsp_op = rwords[4];
@@ -125,6 +148,12 @@
 +		.token = tok, .opcode = opcode,
 +	};
 +	lck_mtx_lock(&adsp_smd_lock);
++	uint32_t tail = 0;
++	if (!adsp_smem_peek(g_smd_tx_info + 12, &tail, sizeof(tail)) || tail >= g_smd_hsz ||
++	    (tail + g_smd_hsz - g_smd_tx_head - 1u) % g_smd_hsz < sizeof(smd_hdr) + total) {
++		lck_mtx_unlock(&adsp_smd_lock);
++		return false;
++	}
 +	adsp_smd_wr_fifo(g_smd_tx_fifo, g_smd_hsz, &g_smd_tx_head, smd_hdr, sizeof(smd_hdr));
 +	adsp_smd_wr_fifo(g_smd_tx_fifo, g_smd_hsz, &g_smd_tx_head, &apr, sizeof(apr));
 +	if (plen > 0 && pl != NULL) {
@@ -143,45 +172,57 @@
 +    uint32_t *rsp_op, uint32_t *rsp_w, uint32_t max_w)
 +{
 +	uint32_t tok = ++g_apr_tok;
++	*rsp_op = 0;
++	bzero(rsp_w, max_w * sizeof(*rsp_w));
 +	if (!adsp_apr_tx(dst_svc, dst_port, opcode, tok, pl, plen)) return false;
 +	bool got = false;
 +	for (int t = 0; t < 100; t++) {
 +		lck_mtx_lock(&adsp_smd_lock);
 +		adsp_apr_drain_rx(tok, &got, rsp_op, rsp_w, max_w);
 +		lck_mtx_unlock(&adsp_smd_lock);
-+		if (got) return true;
++		if (got) {
++			if (opcode == 0x00010D92u) return *rsp_op == 0x00010D93u && rsp_w[0] != 0;
++			if (opcode == 0x00010326u) return *rsp_op == 0x00010329u && rsp_w[0] == 0;
++			return *rsp_op == 0x000110E8u && rsp_w[0] == opcode && rsp_w[1] == 0;
++		}
 +		adsp_wait_ms(10);
 +	}
 +	return false;
 +}
 +
-+#define ADSP_DMA_SLOTS 8u
-+#define ADSP_DMA_BYTES 4096u
-+static vm_offset_t g_dma_va;
-+static uint64_t g_dma_pa;
-+static uint32_t g_dma_slot, g_dma_fill;
-+
-+static void
-+adsp_audio_submit_slot(uint32_t slot)
++static bool
++adsp_audio_available(uint32_t slot)
 +{
-+	uint64_t pa = g_dma_pa + (uint64_t)slot * ADSP_DMA_BYTES;
-+	__asm__ volatile("dsb sy" ::: "memory");
-+	uint32_t w[8] = {
-+		(uint32_t)pa, 0u, g_asm_mmap, ADSP_DMA_BYTES,
-+		g_asm_seq++, 0u, 0u, 0u
-+	};
-+	adsp_apr_tx(7u, 0x0101u, 0x00010DABu, g_asm_seq, w, sizeof(w));
 +	lck_mtx_lock(&adsp_smd_lock);
 +	adsp_apr_drain_rx(0u, NULL, NULL, NULL, 0u);
++	bool idle = g_dma_pending[slot] == 0;
 +	lck_mtx_unlock(&adsp_smd_lock);
++	return idle;
++}
++
++static bool
++adsp_audio_submit_slot(uint32_t slot)
++{
++	uint32_t seq = g_asm_seq++;
++	if (seq == 0) seq = g_asm_seq++;
++	uint32_t w[8] = {
++		ADSP_DMA_PA + slot * ADSP_DMA_BYTES, 0u, g_asm_mmap, ADSP_DMA_BYTES,
++		seq, 0u, 0u, 0u
++	};
++	__asm__ volatile("dsb sy" ::: "memory");
++	if (!adsp_apr_tx(7u, 0x0101u, 0x00010DABu, seq, w, sizeof(w))) return false;
++	g_dma_pending[slot] = seq;
++	return true;
 +}
 +
 +static uint32_t
 +adsp_audio_sink(const int16_t *frames, uint32_t count)
 +{
 +	if (g_dma_va == 0 || g_asm_mmap == 0 || frames == NULL || count == 0) return count;
++	lck_mtx_lock(&adsp_pcm_lock);
 +	uint32_t left = count, off = 0;
 +	while (left > 0) {
++		if (!g_dma_fill && !adsp_audio_available(g_dma_slot)) break;
 +		uint32_t room = (ADSP_DMA_BYTES / 4u) - g_dma_fill;
 +		uint32_t take = MIN(left, room);
 +		int16_t *dst = (int16_t *)(g_dma_va + (uint64_t)g_dma_slot * ADSP_DMA_BYTES) + g_dma_fill * 2u;
@@ -200,12 +241,13 @@
 +		off += take;
 +		left -= take;
 +		if (g_dma_fill == ADSP_DMA_BYTES / 4u) {
-+			adsp_audio_submit_slot(g_dma_slot);
++			if (!adsp_audio_submit_slot(g_dma_slot)) g_dma_errors++;
 +			g_dma_slot = (g_dma_slot + 1u) % ADSP_DMA_SLOTS;
 +			g_dma_fill = 0;
 +		}
 +	}
-+	return count;
++	lck_mtx_unlock(&adsp_pcm_lock);
++	return off;
 +}
 +
 +static void
@@ -248,7 +290,7 @@
 +	bool s_ok = adsp_apr_rpc(4u, 0u, 0x000100E5u, &afe_start, 4u, &rsp_op, rw, 8u);
 +	printf("SWEET ADSP: AFE clk=%d(%#x) cfg=%d(%#x) start=%d(%#x)\n",
 +	    c_ok ? 1 : 0, c_st, f_ok ? 1 : 0, f_st, s_ok ? 1 : 0, rw[1]);
-+	bool tfa_locked = sweet_tfa9890_enable();
++	if (!c_ok || !f_ok || !s_ok) return;
 +
 +	struct {
 +		uint16_t flags, mode, ep1, ep2;
@@ -280,28 +322,34 @@
 +	};
 +	bool af_ok = adsp_apr_rpc(7u, 0x0101u, 0x00010D98u, &asm_fmt, sizeof(asm_fmt), &rsp_op, rw, 8u);
 +	uint32_t af_st = rw[1];
-+	uint32_t smem_off = adsp_smem_alloc_item(499u, ADSP_DMA_SLOTS * ADSP_DMA_BYTES + 4096u);
-+	if (smem_off == 0) {
-+		printf("SWEET ADSP: smem dma alloc failed\n");
++	if (!ao_ok || !so_ok || !am_ok || !af_ok) {
++		printf("SWEET ADSP: audio setup failed ao=%d so=%d(%#x) am=%d(%#x) af=%d(%#x)\n",
++		    ao_ok, so_ok, so_st, am_ok, am_st, af_ok, af_st);
 +		return;
 +	}
-+	uint32_t aligned_off = (smem_off + 4095u) & ~4095u;
-+	g_dma_va = (vm_offset_t)(adsp_smem + aligned_off);
-+	g_dma_pa = ADSP_SMEM_PA + (uint64_t)aligned_off;
++	g_dma_va = ml_io_map_wcomb(ADSP_DMA_PA, ADSP_DMA_SLOTS * ADSP_DMA_BYTES);
++	if (!g_dma_va) {
++		printf("SWEET ADSP: low DMA map failed\n");
++		return;
++	}
 +	bzero((void *)g_dma_va, ADSP_DMA_SLOTS * ADSP_DMA_BYTES);
 +	uint32_t mmap_req[5] = {
 +		3u | (1u << 16), 0u,
-+		(uint32_t)g_dma_pa, 0u,
++		ADSP_DMA_PA, 0u,
 +		ADSP_DMA_SLOTS * ADSP_DMA_BYTES
 +	};
 +	bzero(rw, sizeof(rw));
 +	bool mm_ok = adsp_apr_rpc(7u, 0u, 0x00010D92u, mmap_req, sizeof(mmap_req), &rsp_op, rw, 8u);
++	if (!mm_ok || rsp_op != 0x00010D93u || !rw[0]) {
++		printf("SWEET ADSP: ASM map failed rsp=%#x w0=%#x w1=%#x\n", rsp_op, rw[0], rw[1]);
++		return;
++	}
 +	g_asm_mmap = rw[0];
 +	uint32_t run_cmd[3] = { 0u, 0u, 0u };
 +	bool rn_ok = adsp_apr_rpc(7u, 0x0101u, 0x00010DAAu, run_cmd, sizeof(run_cmd), &rsp_op, rw, 8u);
-+	printf("SWEET ADSP: audio pipeline ready ao=%d so=%d(%#x) am=%d(%#x) af=%d(%#x) mm=%d rn=%d(%#x) copp=%u mmap=%#x pa=%#llx\n",
-+	    ao_ok ? 1 : 0, so_ok ? 1 : 0, so_st, am_ok ? 1 : 0, am_st, af_ok ? 1 : 0, af_st, mm_ok ? 1 : 0, rn_ok ? 1 : 0, rw[1], copp, g_asm_mmap, g_dma_pa);
-+	if (!tfa_locked || !ao_ok || !so_ok || !am_ok || !af_ok || !mm_ok || !rn_ok || g_asm_mmap == 0) return;
++	printf("SWEET ADSP: audio pipeline ao=%d so=%d(%#x) am=%d(%#x) af=%d(%#x) mm=%d rn=%d(%#x) copp=%u mmap=%#x pa=%#x\n",
++	    ao_ok ? 1 : 0, so_ok ? 1 : 0, so_st, am_ok ? 1 : 0, am_st, af_ok ? 1 : 0, af_st, mm_ok ? 1 : 0, rn_ok ? 1 : 0, rw[1], copp, g_asm_mmap, ADSP_DMA_PA);
++	if (!rn_ok || !sweet_tfa9890_enable()) return;
 +	adsp_wait_ms(2000);
 +	for (uint32_t s = 0; s < ADSP_DMA_SLOTS; s++) {
 +		int16_t *p = (int16_t *)(g_dma_va + (uint64_t)s * ADSP_DMA_BYTES);
@@ -310,9 +358,16 @@
 +			p[i * 2u] = v;
 +			p[i * 2u + 1u] = v;
 +		}
-+		adsp_audio_submit_slot(s);
-+		adsp_wait_ms(15);
++		if (!adsp_audio_submit_slot(s)) break;
++		adsp_wait_ms(20);
++		(void)adsp_audio_available(s);
 +	}
++	for (unsigned i = 0; i < 50 && g_dma_done + g_dma_errors < ADSP_DMA_SLOTS; i++) {
++		adsp_wait_ms(10);
++		(void)adsp_audio_available(0);
++	}
++	printf("SWEET ADSP: PCM write done=%u errors=%u submitted=%u\n", g_dma_done, g_dma_errors, g_asm_seq - 1u);
++	if (!g_dma_done || g_dma_errors) return;
 +	g_dma_slot = 0u;
 +	sweet_audio_set_sink("q6asm", adsp_audio_sink);
 +}
@@ -320,7 +375,7 @@
  static void
  adsp_smd_apr_bringup(void)
  {
-@@ -743,6 +987,14 @@
+@@ -743,6 +1042,14 @@
  			printf("SWEET ADSP: APR RSP len=%u opcode=%#x tok=%#x w0=%#x w1=%#x w2=%#x\n",
  			    rhdr[0], rwords[4], rwords[3], rwords[5], rwords[6], rwords[7]);
  			got = true;
